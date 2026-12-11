@@ -1,6 +1,12 @@
 # Video Clipper
 
-Automated highlight clipper and fast manual range cutter for raw NVIDIA Instant Replay gameplay recordings (game audio only, no microphone commentary) using **FFmpeg** and the **Google Gemini API** (`google-genai`).
+Automated highlight clipper and fast manual range cutter for raw gameplay and video footage (game audio only, no microphone commentary) using **FFmpeg** and the **Google Gemini API** (`google-genai`).
+
+## Why it's fast (and different from typical clippers)
+
+1. **Lossless stream copy instead of re-encoding (`-c copy`):** Most video editors and Python wrappers (like MoviePy) decode and re-encode every frame when exporting clips. `clipper.py` puts `-ss` and `-to` before `-i` with `-c copy`, so FFmpeg jumps directly to the timestamps and copies the compressed packets verbatim—exporting clips in ~1 second with zero quality loss.
+2. **Tiny GPU-decoded proxy for AI analysis (`-hwaccel cuda` → `480p`, `2 fps`):** Instead of uploading multi-gigabyte raw recordings straight to an AI model, Stage 1 decodes on the GPU (`-hwaccel cuda`, with automatic CPU fallback) and compresses the video down to a lightweight `480p`, `2 fps`, mono `64k` AAC proxy just for Gemini to scan, while still cutting the final clips from your original full-resolution file.
+3. **Zero-AI bypass in manual mode (`--clips`):** When you already know the timestamps (`A1–A2`, `B1–B2`), `--clips` skips proxy generation, upload, and Gemini inference completely—going straight to `-c copy`. *(Use `--accurate` only when you need frame-exact re-encoding.)*
 
 ## Features
 
