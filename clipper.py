@@ -58,15 +58,17 @@ class PreparedSegment:
     title: str
     event_type: str
     reason: str
-    hype_score: int
+    hype_score: int | None
     source_clips: list[dict[str, Any]]
     output_file: str | None = None
 
 
 def parse_timestamp(ts: str) -> float:
-    """Parse an MM:SS or HH:MM:SS timestamp string into total seconds."""
+    """Parse SS(.ms), MM:SS(.ms), or HH:MM:SS(.ms) into total seconds."""
     cleaned = ts.strip()
     parts = cleaned.split(":")
+    if len(parts) == 1:
+        return float(parts[0])
     if len(parts) == 2:
         minutes, seconds = parts
         return int(minutes) * 60 + float(seconds)
@@ -90,6 +92,16 @@ def format_mmss(seconds: float) -> str:
     total_secs = max(0, int(round(seconds)))
     minutes, secs = divmod(total_secs, 60)
     return f"{minutes:02d}:{secs:02d}"
+
+
+def format_filename_time(seconds: float) -> str:
+    """Format seconds into a compact filesystem-safe tag such as 01m15s."""
+    total_secs = max(0, int(round(seconds)))
+    hours, rem = divmod(total_secs, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours:02d}h{minutes:02d}m{secs:02d}s"
+    return f"{minutes:02d}m{secs:02d}s"
 
 
 def slugify(text: str, max_len: int = 48) -> str:
@@ -255,55 +267,52 @@ def analyze_video_with_retry(
     raise last_exc
 
 
-def prepare_segments(
-    clips: list[HighlightClip],
-    min_score: int,
+def build_padded_segment(
+    raw_start: float,
+    raw_end: float,
+    title: str,
+    event_type: str,
+    reason: str,
+    hype_score: int | None,
+    source_clip: dict[str, Any],
     pad_seconds: float,
     duration: float | None,
-    merge_gap_seconds: float = 3.0,
-) -> list[PreparedSegment]:
-    """Filter clips by score, apply padding, and merge clips within merge_gap_seconds."""
-    qualified: list[PreparedSegment] = []
-    for clip in clips:
-        if clip.hype_score < min_score:
-            continue
-        raw_start = parse_timestamp(clip.start_time)
-        raw_end = parse_timestamp(clip.end_time)
-        if raw_end <= raw_start:
-            continue
+) -> PreparedSegment | None:
+    """Clamp and pad a raw [start, end] interval against video duration."""
+    if raw_end <= raw_start:
+        return None
+    start_sec = max(0.0, raw_start - pad_seconds)
+    end_sec = raw_end + pad_seconds
+    if duration is not None:
+        start_sec = min(start_sec, duration)
+        end_sec = min(end_sec, duration)
+    if end_sec <= start_sec:
+        return None
+    return PreparedSegment(
+        start_sec=start_sec,
+        end_sec=end_sec,
+        title=slugify(title),
+        event_type=event_type,
+        reason=reason,
+        hype_score=hype_score,
+        source_clips=[source_clip],
+    )
 
-        start_sec = max(0.0, raw_start - pad_seconds)
-        end_sec = raw_end + pad_seconds
-        if duration is not None:
-            start_sec = min(start_sec, duration)
-            end_sec = min(end_sec, duration)
-        if end_sec <= start_sec:
-            continue
 
-        qualified.append(
-            PreparedSegment(
-                start_sec=start_sec,
-                end_sec=end_sec,
-                title=slugify(clip.title),
-                event_type=clip.event_type,
-                reason=clip.reason,
-                hype_score=clip.hype_score,
-                source_clips=[clip.model_dump()],
-            )
-        )
-
-    if not qualified:
+def merge_segments(segments: list[PreparedSegment], merge_gap_seconds: float) -> list[PreparedSegment]:
+    """Sort and merge segments that overlap or sit within merge_gap_seconds."""
+    if not segments:
         return []
 
-    qualified.sort(key=lambda seg: (seg.start_sec, seg.end_sec))
-    merged: list[PreparedSegment] = [qualified[0]]
+    ordered = sorted(segments, key=lambda seg: (seg.start_sec, seg.end_sec))
+    merged: list[PreparedSegment] = [ordered[0]]
 
-    for current in qualified[1:]:
+    for current in ordered[1:]:
         prev = merged[-1]
         if current.start_sec <= prev.end_sec + merge_gap_seconds:
             prev.end_sec = max(prev.end_sec, current.end_sec)
             prev.source_clips.extend(current.source_clips)
-            if current.hype_score > prev.hype_score:
+            if (current.hype_score or 0) > (prev.hype_score or 0):
                 prev.title = current.title
                 prev.event_type = current.event_type
                 prev.hype_score = current.hype_score
@@ -315,37 +324,155 @@ def prepare_segments(
     return merged
 
 
+def prepare_segments(
+    clips: list[HighlightClip],
+    min_score: int,
+    pad_seconds: float,
+    duration: float | None,
+    merge_gap_seconds: float | None = 3.0,
+) -> list[PreparedSegment]:
+    """Filter AI clips by score, apply padding, and optionally merge nearby segments."""
+    qualified: list[PreparedSegment] = []
+    for clip in clips:
+        if clip.hype_score < min_score:
+            continue
+        seg = build_padded_segment(
+            raw_start=parse_timestamp(clip.start_time),
+            raw_end=parse_timestamp(clip.end_time),
+            title=clip.title,
+            event_type=clip.event_type,
+            reason=clip.reason,
+            hype_score=clip.hype_score,
+            source_clip=clip.model_dump(),
+            pad_seconds=pad_seconds,
+            duration=duration,
+        )
+        if seg is not None:
+            qualified.append(seg)
+
+    if merge_gap_seconds is None:
+        return qualified
+    return merge_segments(qualified, merge_gap_seconds)
+
+
+def parse_manual_clip_specs(
+    raw_specs: list[str],
+    pad_seconds: float,
+    duration: float | None,
+    merge_gap_seconds: float | None = None,
+) -> list[PreparedSegment]:
+    """Parse manual START-END[=TITLE] ranges (comma- or space-separated) into segments."""
+    tokens: list[str] = []
+    for item in raw_specs:
+        tokens.extend(part.strip() for part in item.split(",") if part.strip())
+
+    segments: list[PreparedSegment] = []
+    for token in tokens:
+        label: str | None = None
+        range_part = token
+        if "=" in token:
+            range_part, label = token.split("=", 1)
+        elif "|" in token:
+            range_part, label = token.split("|", 1)
+
+        if "-" not in range_part:
+            raise ValueError(f"Invalid clip range {token!r}. Expected START-END (e.g. 01:15-01:45 or 01:15-01:45=intro).")
+
+        start_str, end_str = range_part.split("-", 1)
+        raw_start = parse_timestamp(start_str)
+        raw_end = parse_timestamp(end_str)
+        if raw_end <= raw_start:
+            raise ValueError(f"Clip end time must be after start time in {token!r}.")
+
+        resolved_title = label.strip() if label and label.strip() else (
+            f"clip_{format_filename_time(raw_start)}_to_{format_filename_time(raw_end)}"
+        )
+        seg = build_padded_segment(
+            raw_start=raw_start,
+            raw_end=raw_end,
+            title=resolved_title,
+            event_type="manual",
+            reason=f"User-specified range {start_str.strip()} -> {end_str.strip()}",
+            hype_score=None,
+            source_clip={
+                "start_time": start_str.strip(),
+                "end_time": end_str.strip(),
+                "title": slugify(resolved_title),
+            },
+            pad_seconds=pad_seconds,
+            duration=duration,
+        )
+        if seg is None:
+            raise ValueError(f"Clip range {token!r} falls outside the video duration.")
+        segments.append(seg)
+
+    if merge_gap_seconds is not None:
+        return merge_segments(segments, merge_gap_seconds)
+    return segments
+
+
 def cut_segments(
     input_video: Path,
     segments: list[PreparedSegment],
     output_dir: Path,
+    accurate: bool = False,
 ) -> list[PreparedSegment]:
-    """Stage 4: Cut merged highlight segments from the original video with stream copy."""
+    """Cut prepared segments from the original video using stream copy or frame-accurate re-encode."""
     clip_folder = output_dir / input_video.stem
     clip_folder.mkdir(parents=True, exist_ok=True)
 
-    print(f"[Stage 4/4] Exporting {len(segments)} clip(s) to {clip_folder}...", file=sys.stderr)
+    mode_label = "frame-accurate re-encode" if accurate else "lossless stream copy"
+    print(f"[Stage 4/4] Exporting {len(segments)} clip(s) ({mode_label}) to {clip_folder}...", file=sys.stderr)
     for idx, seg in enumerate(segments, start=1):
-        out_name = f"{idx:02d}_{seg.title}_score{seg.hype_score}.mp4"
+        score_suffix = f"_score{seg.hype_score}" if seg.hype_score is not None else ""
+        out_name = f"{idx:02d}_{seg.title}{score_suffix}.mp4"
         out_path = clip_folder / out_name
         start_ts = format_ffmpeg_timestamp(seg.start_sec)
         end_ts = format_ffmpeg_timestamp(seg.end_sec)
 
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-ss",
-            start_ts,
-            "-to",
-            end_ts,
-            "-i",
-            str(input_video),
-            "-c",
-            "copy",
-            "-avoid_negative_ts",
-            "make_zero",
-            str(out_path),
-        ]
+        if accurate:
+            clip_duration = f"{max(0.001, seg.end_sec - seg.start_sec):.3f}"
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-ss",
+                start_ts,
+                "-i",
+                str(input_video),
+                "-t",
+                clip_duration,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ]
+        else:
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-ss",
+                start_ts,
+                "-to",
+                end_ts,
+                "-i",
+                str(input_video),
+                "-c",
+                "copy",
+                "-avoid_negative_ts",
+                "make_zero",
+                str(out_path),
+            ]
         res = subprocess.run(cmd, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"FFmpeg failed cutting {out_name}:\n{res.stderr.strip()}")
@@ -361,9 +488,10 @@ def cut_segments(
 def write_report(
     report_path: Path,
     input_video: Path,
-    model_name: str,
+    mode: str,
+    model_name: str | None,
     game_name: str | None,
-    min_score: int,
+    min_score: int | None,
     pad_seconds: float,
     duration: float | None,
     raw_clips: list[HighlightClip],
@@ -373,6 +501,7 @@ def write_report(
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_payload = {
         "input_video": str(input_video),
+        "mode": mode,
         "duration_seconds": duration,
         "model": model_name,
         "game": game_name,
@@ -415,10 +544,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Minimum hype score (1-10) required to export a clip (default: 7).",
     )
     parser.add_argument(
+        "--clips",
+        nargs="+",
+        default=None,
+        help='Manual time ranges to cut directly without Gemini, e.g. "01:15-01:45" "03:10-03:50=boss-fight".',
+    )
+    parser.add_argument(
         "--pad",
         type=float,
-        default=2.0,
-        help="Seconds of buffer to add before start_time and after end_time (default: 2).",
+        default=None,
+        help="Seconds of buffer before start_time and after end_time (default: 2 in AI mode, 0 with --clips).",
+    )
+    parser.add_argument(
+        "--merge-gap",
+        type=float,
+        default=None,
+        help="Merge overlapping/adjacent clips within N seconds (default: 3 in AI mode, disabled with --clips).",
+    )
+    parser.add_argument(
+        "--accurate",
+        action="store_true",
+        help="Re-encode cuts (H.264/AAC) for frame-exact timestamps instead of fast lossless stream copy.",
     )
     parser.add_argument(
         "--output-dir",
@@ -429,7 +575,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Analyze and print detected timestamps/JSON without cutting video files.",
+        help="Analyze/resolve timestamps and print JSON without cutting video files.",
     )
     return parser
 
@@ -438,15 +584,69 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
+    is_manual = bool(args.clips)
+    pad_seconds = args.pad if args.pad is not None else (0.0 if is_manual else 2.0)
+    merge_gap = args.merge_gap if args.merge_gap is not None else (None if is_manual else 3.0)
+
     if not 1 <= args.min_score <= 10:
         parser.error("--min-score must be between 1 and 10.")
-    if args.pad < 0:
+    if pad_seconds < 0:
         parser.error("--pad must be non-negative.")
+    if merge_gap is not None and merge_gap < 0:
+        parser.error("--merge-gap must be non-negative.")
 
     input_video: Path = args.input_video.expanduser().resolve()
     if not input_video.is_file():
         print(f"Error: Input video not found: {input_video}", file=sys.stderr)
         return 1
+
+    duration = get_video_duration(input_video)
+    resolved_output_dir = args.output_dir.expanduser().resolve()
+
+    if is_manual:
+        try:
+            segments = parse_manual_clip_specs(
+                raw_specs=args.clips,
+                pad_seconds=pad_seconds,
+                duration=duration,
+                merge_gap_seconds=merge_gap,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
+        print(
+            json.dumps(
+                [
+                    {
+                        "start": format_mmss(seg.start_sec),
+                        "end": format_mmss(seg.end_sec),
+                        "title": seg.title,
+                        "reason": seg.reason,
+                    }
+                    for seg in segments
+                ],
+                indent=2,
+            )
+        )
+        if args.dry_run:
+            print("[Dry Run] Skipping video cutting.", file=sys.stderr)
+            return 0
+
+        exported = cut_segments(input_video, segments, resolved_output_dir, accurate=args.accurate)
+        write_report(
+            report_path=resolved_output_dir / input_video.stem / "clips_report.json",
+            input_video=input_video,
+            mode="manual",
+            model_name=None,
+            game_name=args.game,
+            min_score=None,
+            pad_seconds=pad_seconds,
+            duration=duration,
+            raw_clips=[],
+            exported_segments=exported,
+        )
+        return 0
 
     load_dotenv(dotenv_path=PROJECT_DIR / ".env")
     load_dotenv()
@@ -461,7 +661,6 @@ def main() -> int:
     uploaded_file: Any = None
 
     try:
-        duration = get_video_duration(input_video)
         create_proxy_video(input_video, proxy_path)
         uploaded_file = upload_and_wait_active(client, proxy_path)
         raw_clips = analyze_video_with_retry(
@@ -480,37 +679,39 @@ def main() -> int:
         segments = prepare_segments(
             clips=raw_clips,
             min_score=args.min_score,
-            pad_seconds=args.pad,
+            pad_seconds=pad_seconds,
             duration=duration,
+            merge_gap_seconds=merge_gap,
         )
         if not segments:
             print(
                 f"[Stage 4/4] No clips met --min-score {args.min_score}. Nothing exported.",
                 file=sys.stderr,
             )
-            clip_folder = args.output_dir.expanduser().resolve() / input_video.stem
+            clip_folder = resolved_output_dir / input_video.stem
             write_report(
                 report_path=clip_folder / "clips_report.json",
                 input_video=input_video,
+                mode="auto",
                 model_name=args.model,
                 game_name=args.game,
                 min_score=args.min_score,
-                pad_seconds=args.pad,
+                pad_seconds=pad_seconds,
                 duration=duration,
                 raw_clips=raw_clips,
                 exported_segments=[],
             )
             return 0
 
-        resolved_output_dir = args.output_dir.expanduser().resolve()
-        exported = cut_segments(input_video, segments, resolved_output_dir)
+        exported = cut_segments(input_video, segments, resolved_output_dir, accurate=args.accurate)
         write_report(
             report_path=resolved_output_dir / input_video.stem / "clips_report.json",
             input_video=input_video,
+            mode="auto",
             model_name=args.model,
             game_name=args.game,
             min_score=args.min_score,
-            pad_seconds=args.pad,
+            pad_seconds=pad_seconds,
             duration=duration,
             raw_clips=raw_clips,
             exported_segments=exported,
