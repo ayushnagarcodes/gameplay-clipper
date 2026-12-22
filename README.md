@@ -95,7 +95,7 @@ Add `--crop-bars` when a game has baked-in black bars (e.g., `2.39:1` cinemascop
 
 ### Output Structure & Agent Skill
 
-See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/video-clipper-workflow/`](.agents/skills/video-clipper-workflow/SKILL.md) (compatible with Antigravity, Codex CLI, Cursor, and Gemini CLI) for:
+See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/video-clipper-workflow/`](.agents/skills/video-clipper-workflow/SKILL.md) (compatible with Antigravity, Codex CLI, Cursor, and Gemini CLI; thin Claude Code pointers live in [`CLAUDE.md`](CLAUDE.md) and [`.claude/skills/video-clipper-workflow/`](.claude/skills/video-clipper-workflow/SKILL.md)) for:
 
 - Source-file protection guardrails (never renames/modifies/deletes raw recordings)
 - Session-start opt-in prompt for auto title & metadata generation
