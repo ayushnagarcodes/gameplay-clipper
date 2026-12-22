@@ -25,7 +25,7 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 
 - **Python** 3.10+
 - **FFmpeg** and **FFprobe** available on `PATH`
-- **Gemini API key** in `.env` *(only required for AI highlight mode; `--clips` works offline)*
+- **Gemini API key** in `.env` *(only required for AI highlight mode — the **free tier** from [Google AI Studio](https://aistudio.google.com/apikey) works fine! `--clips` and `--merge` work completely offline)*
 - *(Optional)* NVIDIA GPU with NVDEC support for faster proxy creation
 
 ## Setup
@@ -41,6 +41,8 @@ Create a `.env` file in the project root:
 ```env
 GEMINI_API_KEY=your_api_key_here
 ```
+
+> **Free tier works fine:** No paid billing plan is required for AI highlight mode—you can grab a free API key from [Google AI Studio](https://aistudio.google.com/apikey). `clipper.py` includes exponential backoff for HTTP 429 rate limits and deletes uploaded proxies immediately in a `finally` block so you stay well under the Files API storage cap. Manual `--clips` and `--merge` modes require no API key at all.
 
 ## Usage
 
