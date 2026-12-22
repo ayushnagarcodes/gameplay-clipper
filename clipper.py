@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,14 @@ from google.genai.errors import APIError
 from pydantic import BaseModel, Field
 
 PROJECT_DIR = Path(__file__).resolve().parent
+
+VERTICAL_FORMATS = (
+    "9x16-crop",
+    "9x16-blur",
+    "9x16-4x5-blur",
+    "9x16-1x1-blur",
+)
+OUTPUT_FORMATS = ("original", *VERTICAL_FORMATS)
 
 ANALYSIS_PROMPT_TEMPLATE = """You are an expert gaming video editor reviewing raw gameplay footage of {game_name}. There is NO microphone commentary—rely strictly on visual action, HUD changes, and in-game audio cues.
 
@@ -411,26 +420,208 @@ def parse_manual_clip_specs(
     return segments
 
 
+def get_video_dimensions(video_path: Path) -> tuple[int, int] | None:
+    """Return (width, height) of the primary video stream via ffprobe, or None if unavailable."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height",
+        "-of",
+        "csv=p=0:s=x",
+        str(video_path),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        return None
+    raw = result.stdout.strip()
+    if "x" not in raw:
+        return None
+    try:
+        width_str, height_str = raw.splitlines()[0].split("x", 1)
+        return int(width_str), int(height_str)
+    except ValueError:
+        return None
+
+
+def detect_black_bars_crop(
+    input_video: Path,
+    start_sec: float,
+    end_sec: float,
+    src_dims: tuple[int, int] | None = None,
+    samples: int = 7,
+    min_bar_px: int = 16,
+) -> str | None:
+    """Detect baked-in black letterbox/pillarbox bars across a segment via FFmpeg cropdetect.
+
+    Returns an FFmpeg crop filter string like 'crop=1920:802:0:140', or None when no
+    meaningful black bars are detected. Uses the most frequent detected box (tie-breaking
+    toward the larger area) so rare fades or brief subtitles inside the bars do not skew it.
+    """
+    if src_dims is None:
+        src_dims = get_video_dimensions(input_video)
+    if src_dims is None:
+        return None
+    src_w, src_h = src_dims
+    span = max(0.5, end_sec - start_sec)
+
+    crop_pattern = re.compile(r"crop=(\d+):(\d+):(\d+):(\d+)")
+    detections: Counter[tuple[int, int, int, int]] = Counter()
+
+    for idx in range(samples):
+        frac = (idx + 0.5) / samples
+        sample_ts = format_ffmpeg_timestamp(start_sec + span * frac)
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-ss",
+            sample_ts,
+            "-i",
+            str(input_video),
+            "-frames:v",
+            "8",
+            "-vf",
+            "cropdetect=limit=24:round=2:reset=0",
+            "-an",
+            "-f",
+            "null",
+            "-",
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        matches = crop_pattern.findall(res.stderr)
+        if not matches:
+            continue
+        w, h, x, y = (int(val) for val in matches[-1])
+        # Ignore degenerate frames (e.g. near-total fade to black).
+        if w < src_w * 0.5 or h < src_h * 0.5:
+            continue
+        if x + w > src_w or y + h > src_h:
+            continue
+        detections[(w, h, x, y)] += 1
+
+    if not detections:
+        return None
+
+    # Prefer the most frequent crop box; tie-break toward larger area to avoid over-cropping.
+    best_w, best_h, best_x, best_y = max(
+        detections.items(),
+        key=lambda item: (item[1], item[0][0] * item[0][1]),
+    )[0]
+
+    removed_w = src_w - best_w
+    removed_h = src_h - best_h
+    if removed_w < min_bar_px and removed_h < min_bar_px:
+        return None
+
+    return f"crop={best_w}:{best_h}:{best_x}:{best_y}"
+
+
+def build_vertical_filter(output_format: str, pre_crop: str | None = None) -> str:
+    """Return an FFmpeg filtergraph that formats video into a 1080x1920 vertical canvas."""
+    prefix = f"{pre_crop}," if pre_crop else ""
+    if output_format == "9x16-crop":
+        return f"{prefix}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1"
+    if output_format == "9x16-blur":
+        fg_filter = "scale=1080:1920:force_original_aspect_ratio=decrease"
+    elif output_format == "9x16-4x5-blur":
+        fg_filter = "scale=1080:1350:force_original_aspect_ratio=increase,crop=1080:1350"
+    elif output_format == "9x16-1x1-blur":
+        fg_filter = "scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080"
+    else:
+        raise ValueError(f"Unsupported vertical output format: {output_format!r}")
+
+    return (
+        f"{prefix}split=2[bg][fg];"
+        "[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+        "boxblur=10:2,scale=1080:1920,eq=brightness=-0.08[bgb];"
+        f"[fg]{fg_filter}[fgc];"
+        "[bgb][fgc]overlay=(W-w)/2:(H-h)/2,setsar=1"
+    )
+
+
 def cut_segments(
     input_video: Path,
     segments: list[PreparedSegment],
     output_dir: Path,
     accurate: bool = False,
+    output_format: str = "original",
+    crop_bars: bool = False,
 ) -> list[PreparedSegment]:
-    """Cut prepared segments from the original video using stream copy or frame-accurate re-encode."""
+    """Cut prepared segments from the original video (default 16:9 copy, or optional re-encode/vertical)."""
     clip_folder = output_dir / input_video.stem
     clip_folder.mkdir(parents=True, exist_ok=True)
 
-    mode_label = "frame-accurate re-encode" if accurate else "lossless stream copy"
+    is_vertical = output_format != "original"
+    use_crop_bars = bool(crop_bars and is_vertical)
+    if crop_bars and not is_vertical:
+        print(
+            "[Stage 4/4] Note: --crop-bars only applies to vertical --format presets; ignoring for 'original'.",
+            file=sys.stderr,
+        )
+
+    src_dims = get_video_dimensions(input_video) if use_crop_bars else None
+
+    if is_vertical:
+        mode_label = f"vertical {output_format} re-encode" + (" + auto bar crop" if use_crop_bars else "")
+    elif accurate:
+        mode_label = "frame-accurate re-encode"
+    else:
+        mode_label = "lossless stream copy"
+
     print(f"[Stage 4/4] Exporting {len(segments)} clip(s) ({mode_label}) to {clip_folder}...", file=sys.stderr)
     for idx, seg in enumerate(segments, start=1):
         score_suffix = f"_score{seg.hype_score}" if seg.hype_score is not None else ""
-        out_name = f"{idx:02d}_{seg.title}{score_suffix}.mp4"
+        format_suffix = f"_{output_format}" if is_vertical else ""
+        out_name = f"{idx:02d}_{seg.title}{score_suffix}{format_suffix}.mp4"
         out_path = clip_folder / out_name
         start_ts = format_ffmpeg_timestamp(seg.start_sec)
         end_ts = format_ffmpeg_timestamp(seg.end_sec)
 
-        if accurate:
+        if is_vertical:
+            pre_crop: str | None = None
+            if use_crop_bars:
+                pre_crop = detect_black_bars_crop(input_video, seg.start_sec, seg.end_sec, src_dims=src_dims)
+                if pre_crop:
+                    print(f"[Stage 4/4] Detected black bars for {out_name}: {pre_crop}", file=sys.stderr)
+                else:
+                    print(f"[Stage 4/4] No black bars detected for {out_name}; keeping full frame.", file=sys.stderr)
+            clip_duration = f"{max(0.001, seg.end_sec - seg.start_sec):.3f}"
+            filter_expr = f"{build_vertical_filter(output_format, pre_crop=pre_crop)}[v]"
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-ss",
+                start_ts,
+                "-i",
+                str(input_video),
+                "-t",
+                clip_duration,
+                "-filter_complex",
+                filter_expr,
+                "-map",
+                "[v]",
+                "-map",
+                "0:a?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ]
+        elif accurate:
             clip_duration = f"{max(0.001, seg.end_sec - seg.start_sec):.3f}"
             cmd = [
                 "ffmpeg",
@@ -496,12 +687,14 @@ def write_report(
     duration: float | None,
     raw_clips: list[HighlightClip],
     exported_segments: list[PreparedSegment],
+    output_format: str = "original",
 ) -> None:
     """Write clips_report.json alongside the exported highlight clips."""
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_payload = {
         "input_video": str(input_video),
         "mode": mode,
+        "output_format": output_format,
         "duration_seconds": duration,
         "model": model_name,
         "game": game_name,
@@ -565,6 +758,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--accurate",
         action="store_true",
         help="Re-encode cuts (H.264/AAC) for frame-exact timestamps instead of fast lossless stream copy.",
+    )
+    parser.add_argument(
+        "--format",
+        dest="output_format",
+        choices=OUTPUT_FORMATS,
+        default="original",
+        help=(
+            "Output aspect-ratio preset (default: original 16:9). Optional 1080x1920 vertical presets "
+            "for Shorts/Reels: 9x16-crop, 9x16-blur, 9x16-4x5-blur, 9x16-1x1-blur (re-encodes H.264/AAC)."
+        ),
+    )
+    parser.add_argument(
+        "--crop-bars",
+        action="store_true",
+        help=(
+            "Auto-detect and remove baked-in black letterbox/pillarbox bars before applying a vertical "
+            "--format preset (e.g. cinemascope games like Hellblade II). Ignored for 'original'."
+        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -633,7 +844,14 @@ def main() -> int:
             print("[Dry Run] Skipping video cutting.", file=sys.stderr)
             return 0
 
-        exported = cut_segments(input_video, segments, resolved_output_dir, accurate=args.accurate)
+        exported = cut_segments(
+            input_video,
+            segments,
+            resolved_output_dir,
+            accurate=args.accurate,
+            output_format=args.output_format,
+            crop_bars=args.crop_bars,
+        )
         write_report(
             report_path=resolved_output_dir / input_video.stem / "clips_report.json",
             input_video=input_video,
@@ -645,6 +863,7 @@ def main() -> int:
             duration=duration,
             raw_clips=[],
             exported_segments=exported,
+            output_format=args.output_format,
         )
         return 0
 
@@ -700,10 +919,18 @@ def main() -> int:
                 duration=duration,
                 raw_clips=raw_clips,
                 exported_segments=[],
+                output_format=args.output_format,
             )
             return 0
 
-        exported = cut_segments(input_video, segments, resolved_output_dir, accurate=args.accurate)
+        exported = cut_segments(
+            input_video,
+            segments,
+            resolved_output_dir,
+            accurate=args.accurate,
+            output_format=args.output_format,
+            crop_bars=args.crop_bars,
+        )
         write_report(
             report_path=resolved_output_dir / input_video.stem / "clips_report.json",
             input_video=input_video,
@@ -715,6 +942,7 @@ def main() -> int:
             duration=duration,
             raw_clips=raw_clips,
             exported_segments=exported,
+            output_format=args.output_format,
         )
         return 0
     finally:

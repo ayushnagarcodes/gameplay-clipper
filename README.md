@@ -16,6 +16,7 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
   3. **Structured Analysis:** Analyzes visual HUD/combat peaks and in-game audio cues with Pydantic-validated JSON output and exponential backoff on HTTP 429 rate limits.
   4. **Lossless Cutting & Cleanup:** Filters by `--min-score`, pads timestamps, merges nearby/overlapping segments within 3s, cuts from the original high-res MP4 via `-c copy`, writes `clips_report.json`, and deletes both local proxies and remote Gemini files in a `finally` block.
 - **Manual Time-Range Clipping (`--clips`):** Cut user-specified `A1-A2`, `B1-B2` timestamps directly with FFmpeg—skipping proxy generation, Gemini uploads, and API calls completely.
+- **Opt-In Vertical Shorts/Reels Export (`--format` & `--crop-bars`):** Defaults to your original 16:9 lossless output. When requested, export `1080×1920` H.264/AAC vertical clips with optional automatic removal of baked-in letterbox/pillarbox black bars (via FFmpeg `cropdetect`) before applying blur/crop layouts.
 
 ## Prerequisites
 
@@ -64,6 +65,24 @@ Cut exact user-specified intervals (`START-END` or `START-END=TITLE`, space- or 
 
 Use `--accurate` if you need frame-exact cuts instead of fast lossless `-c copy` keyframe snapping.
 
+### 3. Vertical Export for YouTube Shorts & Instagram Reels (Optional)
+
+By default, `clipper.py` exports your original `16:9` aspect ratio losslessly. Pass `--format` to generate `1080×1920` vertical clips (appends `_<preset>` to filenames so original `16:9` exports are never overwritten):
+
+```powershell
+.\.venv\Scripts\python.exe clipper.py "C:\path\to\replay.mp4" --clips "05:22-05:52=duel" --format 9x16-1x1-blur --crop-bars --output-dir "C:\path\to\output"
+```
+
+| `--format` Preset | Layout (all output `1080×1920`) | Best For |
+| --- | --- | --- |
+| `original` *(default)* | Unchanged aspect ratio, lossless `-c copy` | Standard YouTube videos and compilations |
+| `9x16-crop` | Full-screen center crop | Fast FPS action and tightly centered duels |
+| `9x16-4x5-blur` | Centered `4:5` crop over blurred background | Close-quarters third-person combat |
+| `9x16-1x1-blur` | Centered `1:1` square crop over blurred background | Balanced framing for cinematic third-person games |
+| `9x16-blur` | Full wide frame over blurred background | Vistas, cutscenes, and wide set-pieces |
+
+Add `--crop-bars` when a game has baked-in black bars (e.g., `2.39:1` cinemascope letterboxing like *Hellblade II*). It samples 7 frames per clip with `cropdetect` (ignoring rare fades and brief subtitles inside the bars) and strips the bars **before** building the foreground crop and blurred background. It is ignored for `--format original`.
+
 ### CLI Options
 
 | Flag | Default | Description |
@@ -75,6 +94,8 @@ Use `--accurate` if you need frame-exact cuts instead of fast lossless `-c copy`
 | `--pad` | `2` (AI) / `0` (manual) | Seconds of buffer added before start and after end |
 | `--merge-gap` | `3` (AI) / disabled (manual) | Merge overlapping or nearby clips within `N` seconds |
 | `--accurate` | `False` | Re-encode (`libx264`/`aac`) for frame-exact cuts instead of lossless `-c copy` |
+| `--format` | `original` | Output aspect-ratio preset (`original`, `9x16-crop`, `9x16-blur`, `9x16-4x5-blur`, `9x16-1x1-blur`) |
+| `--crop-bars` | `False` | Auto-detect and crop baked-in black letterbox/pillarbox bars before vertical formatting |
 | `--output-dir` | `./output_clips` | Base directory for exported clips and `clips_report.json` |
 | `--dry-run` | `False` | Print resolved/detected JSON timestamps without cutting files |
 
