@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -542,6 +543,260 @@ def build_vertical_filter(output_format: str, pre_crop: str | None = None) -> st
     )
 
 
+def is_nvenc_available() -> bool:
+    """Return True if FFmpeg reports h264_nvenc encoder support."""
+    res = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True)
+    return res.returncode == 0 and "h264_nvenc" in res.stdout
+
+
+def build_video_encode_args(use_nvenc: bool) -> list[str]:
+    """Return H.264 encode flags for NVENC (fast GPU) or libx264 (CPU fallback)."""
+    if use_nvenc:
+        return [
+            "-c:v",
+            "h264_nvenc",
+            "-preset",
+            "p4",
+            "-cq",
+            "19",
+            "-b:v",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    return [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+
+
+def run_ffmpeg_encode(
+    cmd_builder: Any,
+    prefer_nvenc: bool,
+    label: str,
+) -> None:
+    """Execute an FFmpeg encode trying h264_nvenc first and falling back to libx264 on failure."""
+    if prefer_nvenc:
+        nvenc_cmd = cmd_builder(True)
+        res = subprocess.run(nvenc_cmd, capture_output=True, text=True)
+        if res.returncode == 0:
+            return
+        print(
+            f"[FFmpeg] h264_nvenc failed for {label}; falling back to libx264 CPU encode...",
+            file=sys.stderr,
+        )
+        cpu_cmd = cmd_builder(False)
+        cpu_res = subprocess.run(cpu_cmd, capture_output=True, text=True)
+        if cpu_res.returncode != 0:
+            raise RuntimeError(
+                f"FFmpeg failed encoding {label}.\n"
+                f"NVENC stderr:\n{res.stderr.strip()}\n"
+                f"CPU stderr:\n{cpu_res.stderr.strip()}"
+            )
+        return
+
+    cpu_cmd = cmd_builder(False)
+    cpu_res = subprocess.run(cpu_cmd, capture_output=True, text=True)
+    if cpu_res.returncode != 0:
+        raise RuntimeError(f"FFmpeg failed encoding {label}:\n{cpu_res.stderr.strip()}")
+
+
+@dataclass
+class MergePart:
+    """One input file with optional [start, end] trim range for --merge."""
+
+    video_path: Path
+    start_sec: float | None
+    end_sec: float | None
+    raw_spec: str
+
+
+def parse_merge_specs(raw_specs: list[str]) -> list[MergePart]:
+    """Parse merge specs of form FILE, FILE@START-END, FILE@START-, or FILE@-END."""
+    parts: list[MergePart] = []
+    for spec in raw_specs:
+        cleaned = spec.strip()
+        if not cleaned:
+            continue
+        start_sec: float | None = None
+        end_sec: float | None = None
+        if "@" in cleaned:
+            path_str, range_str = cleaned.rsplit("@", 1)
+            if "-" not in range_str:
+                raise ValueError(
+                    f"Invalid merge range {spec!r}. Expected FILE@START-END, FILE@START-, or FILE@-END."
+                )
+            start_str, end_str = range_str.split("-", 1)
+            start_sec = parse_timestamp(start_str) if start_str.strip() else None
+            end_sec = parse_timestamp(end_str) if end_str.strip() else None
+            if start_sec is not None and end_sec is not None and end_sec <= start_sec:
+                raise ValueError(f"Merge part end time must be after start time in {spec!r}.")
+        else:
+            path_str = cleaned
+
+        video_path = Path(path_str.strip()).expanduser().resolve()
+        if not video_path.is_file():
+            raise FileNotFoundError(f"Merge input video not found: {video_path}")
+        parts.append(MergePart(video_path=video_path, start_sec=start_sec, end_sec=end_sec, raw_spec=spec))
+
+    if len(parts) < 2:
+        raise ValueError("--merge requires at least 2 input video specifications.")
+    return parts
+
+
+def merge_videos(
+    parts: list[MergePart],
+    out_folder: Path,
+    accurate: bool = False,
+    sequential: bool = False,
+    start_index: int = 1,
+    output_name: str | None = None,
+    prefer_nvenc: bool = True,
+) -> PreparedSegment:
+    """Trim (if requested) and concatenate multiple videos into one horizontal 16:9 MP4.
+
+    Never modifies source files. When accurate=True, re-encodes every part with identical
+    H.264/AAC settings (trying h264_nvenc first with libx264 fallback) before concatenating
+    so joins are frame-exact and seamless.
+    """
+    horiz_folder = out_folder / "horizontal"
+    horiz_folder.mkdir(parents=True, exist_ok=True)
+
+    if output_name:
+        clean_name = output_name if output_name.lower().endswith(".mp4") else f"{output_name}.mp4"
+    elif sequential:
+        clean_name = f"{start_index:02d}.mp4"
+    else:
+        clean_name = f"{start_index:02d}_merged.mp4"
+    out_path = horiz_folder / clean_name
+
+    temp_merge_dir = PROJECT_DIR / "temp" / f"merge_{uuid.uuid4().hex[:8]}"
+    temp_merge_dir.mkdir(parents=True, exist_ok=True)
+
+    mode_label = "frame-accurate re-encode merge" if accurate else "lossless stream-copy merge"
+    print(f"[Merge] Combining {len(parts)} part(s) ({mode_label}) -> {out_path}...", file=sys.stderr)
+
+    concat_entries: list[Path] = []
+    total_duration = 0.0
+    try:
+        for idx, part in enumerate(parts, start=1):
+            src_dur = get_video_duration(part.video_path)
+            part_start = part.start_sec or 0.0
+            part_end = part.end_sec if part.end_sec is not None else src_dur
+            if part_end is not None and part_end <= part_start:
+                raise ValueError(f"Merge part {part.raw_spec!r} falls outside the video duration.")
+            is_trimmed = part.start_sec is not None or part.end_sec is not None
+            if part_end is not None:
+                total_duration += max(0.0, part_end - part_start)
+
+            if not accurate and not is_trimmed:
+                concat_entries.append(part.video_path)
+                print(f"[Merge] Part {idx}/{len(parts)}: full {part.video_path.name} (direct)", file=sys.stderr)
+                continue
+
+            part_out = temp_merge_dir / f"part_{idx:02d}.mp4"
+            start_ts = format_ffmpeg_timestamp(part_start)
+            clip_dur = f"{max(0.001, part_end - part_start):.3f}" if (is_trimmed and part_end is not None) else None
+
+            if accurate:
+                def _build_cmd(use_nvenc: bool, _part=part, _start=start_ts, _dur=clip_dur, _out=part_out) -> list[str]:
+                    cmd = ["ffmpeg", "-y", "-hide_banner"]
+                    if _part.start_sec is not None:
+                        cmd.extend(["-ss", _start])
+                    cmd.extend(["-i", str(_part.video_path)])
+                    if _dur is not None:
+                        cmd.extend(["-t", _dur])
+                    cmd.extend([
+                        "-map", "0:v:0",
+                        "-map", "0:a:0?",
+                        *build_video_encode_args(use_nvenc),
+                        "-r", "60",
+                        "-c:a", "aac",
+                        "-ar", "48000",
+                        "-ac", "2",
+                        "-b:a", "192k",
+                        "-video_track_timescale", "90000",
+                        "-movflags", "+faststart",
+                        str(_out),
+                    ])
+                    return cmd
+
+                print(f"[Merge] Part {idx}/{len(parts)}: encoding {part.video_path.name}...", file=sys.stderr)
+                run_ffmpeg_encode(_build_cmd, prefer_nvenc=prefer_nvenc, label=part_out.name)
+            else:
+                cmd = ["ffmpeg", "-y", "-hide_banner"]
+                if part.start_sec is not None:
+                    cmd.extend(["-ss", start_ts])
+                if part.end_sec is not None:
+                    cmd.extend(["-to", format_ffmpeg_timestamp(part.end_sec)])
+                cmd.extend([
+                    "-i", str(part.video_path),
+                    "-c", "copy",
+                    "-avoid_negative_ts", "make_zero",
+                    str(part_out),
+                ])
+                print(f"[Merge] Part {idx}/{len(parts)}: trimming {part.video_path.name} (copy)...", file=sys.stderr)
+                res = subprocess.run(cmd, capture_output=True, text=True)
+                if res.returncode != 0:
+                    raise RuntimeError(f"FFmpeg failed trimming {part.video_path.name}:\n{res.stderr.strip()}")
+            concat_entries.append(part_out)
+
+        concat_list_path = temp_merge_dir / "concat.txt"
+        lines: list[str] = []
+        for entry in concat_entries:
+            escaped = str(entry).replace("\\", "/").replace("'", "'\\''")
+            lines.append(f"file '{escaped}'")
+        concat_list_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        concat_cmd = [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(concat_list_path),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(out_path),
+        ]
+        res = subprocess.run(concat_cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"FFmpeg failed concatenating merge parts:\n{res.stderr.strip()}")
+        print(f"[Merge] Saved merged output: {out_path}", file=sys.stderr)
+    finally:
+        if temp_merge_dir.exists():
+            shutil.rmtree(temp_merge_dir, ignore_errors=True)
+
+    return PreparedSegment(
+        start_sec=0.0,
+        end_sec=total_duration,
+        title=Path(clean_name).stem,
+        event_type="merge",
+        reason="; ".join(p.raw_spec for p in parts),
+        hype_score=None,
+        source_clips=[
+            {
+                "video": str(p.video_path),
+                "start_sec": p.start_sec,
+                "end_sec": p.end_sec,
+            }
+            for p in parts
+        ],
+        output_file=str(out_path),
+    )
+
+
 def cut_segments(
     input_video: Path,
     segments: list[PreparedSegment],
@@ -549,12 +804,24 @@ def cut_segments(
     accurate: bool = False,
     output_format: str = "original",
     crop_bars: bool = False,
+    all_vertical: bool = False,
+    sequential: bool = False,
+    start_index: int = 1,
+    out_folder: Path | None = None,
+    prefer_nvenc: bool = True,
 ) -> list[PreparedSegment]:
-    """Cut prepared segments from the original video (default 16:9 copy, or optional re-encode/vertical)."""
-    clip_folder = output_dir / input_video.stem
+    """Cut prepared segments from the original video (never modifies source files).
+
+    - When all_vertical=True or output_format is a 9x16-* preset: writes ONLY vertical
+      1080x1920 H.264/AAC outputs into <folder>/vertical/ (no intermediate 16:9 files kept).
+    - When output_format == 'original' and not all_vertical: writes 16:9 outputs into
+      <folder>/horizontal/ (when sequential/out_folder is used) or directly in <output_dir>/<stem>.
+    """
+    clip_folder = out_folder if out_folder is not None else (output_dir / input_video.stem)
     clip_folder.mkdir(parents=True, exist_ok=True)
 
-    is_vertical = output_format != "original"
+    target_formats: list[str] = list(VERTICAL_FORMATS) if all_vertical else [output_format]
+    is_vertical = all_vertical or output_format != "original"
     use_crop_bars = bool(crop_bars and is_vertical)
     if crop_bars and not is_vertical:
         print(
@@ -562,96 +829,134 @@ def cut_segments(
             file=sys.stderr,
         )
 
+    use_structured_subdir = is_vertical or sequential or out_folder is not None
+    export_dir = (
+        clip_folder / "vertical" if is_vertical else (clip_folder / "horizontal" if use_structured_subdir else clip_folder)
+    )
+    export_dir.mkdir(parents=True, exist_ok=True)
+
     src_dims = get_video_dimensions(input_video) if use_crop_bars else None
 
-    if is_vertical:
+    if all_vertical:
+        mode_label = "all 4 vertical presets" + (" + auto bar crop" if use_crop_bars else "")
+    elif is_vertical:
         mode_label = f"vertical {output_format} re-encode" + (" + auto bar crop" if use_crop_bars else "")
     elif accurate:
         mode_label = "frame-accurate re-encode"
     else:
         mode_label = "lossless stream copy"
 
-    print(f"[Stage 4/4] Exporting {len(segments)} clip(s) ({mode_label}) to {clip_folder}...", file=sys.stderr)
-    for idx, seg in enumerate(segments, start=1):
+    print(f"[Stage 4/4] Exporting {len(segments)} clip(s) ({mode_label}) to {export_dir}...", file=sys.stderr)
+    for offset, seg in enumerate(segments):
+        idx = start_index + offset
         score_suffix = f"_score{seg.hype_score}" if seg.hype_score is not None else ""
-        format_suffix = f"_{output_format}" if is_vertical else ""
-        out_name = f"{idx:02d}_{seg.title}{score_suffix}{format_suffix}.mp4"
-        out_path = clip_folder / out_name
         start_ts = format_ffmpeg_timestamp(seg.start_sec)
         end_ts = format_ffmpeg_timestamp(seg.end_sec)
+        clip_duration = f"{max(0.001, seg.end_sec - seg.start_sec):.3f}"
 
         if is_vertical:
             pre_crop: str | None = None
             if use_crop_bars:
                 pre_crop = detect_black_bars_crop(input_video, seg.start_sec, seg.end_sec, src_dims=src_dims)
                 if pre_crop:
-                    print(f"[Stage 4/4] Detected black bars for {out_name}: {pre_crop}", file=sys.stderr)
+                    print(f"[Stage 4/4] Detected black bars for clip {idx:02d}: {pre_crop}", file=sys.stderr)
                 else:
-                    print(f"[Stage 4/4] No black bars detected for {out_name}; keeping full frame.", file=sys.stderr)
-            clip_duration = f"{max(0.001, seg.end_sec - seg.start_sec):.3f}"
-            filter_expr = f"{build_vertical_filter(output_format, pre_crop=pre_crop)}[v]"
-            cmd = [
-                "ffmpeg",
-                "-y",
-                "-ss",
-                start_ts,
-                "-i",
-                str(input_video),
-                "-t",
-                clip_duration,
-                "-filter_complex",
-                filter_expr,
-                "-map",
-                "[v]",
-                "-map",
-                "0:a?",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-movflags",
-                "+faststart",
-                str(out_path),
-            ]
+                    print(f"[Stage 4/4] No black bars detected for clip {idx:02d}; keeping full frame.", file=sys.stderr)
+
+            saved_paths: list[str] = []
+            for fmt in target_formats:
+                if sequential:
+                    out_name = f"{idx:02d}_{fmt}.mp4"
+                else:
+                    out_name = f"{idx:02d}_{seg.title}{score_suffix}_{fmt}.mp4"
+                out_path = export_dir / out_name
+                filter_expr = f"{build_vertical_filter(fmt, pre_crop=pre_crop)}[v]"
+
+                def _build_vert(use_nvenc: bool, _filt=filter_expr, _out=out_path) -> list[str]:
+                    return [
+                        "ffmpeg",
+                        "-y",
+                        "-hide_banner",
+                        "-ss",
+                        start_ts,
+                        "-i",
+                        str(input_video),
+                        "-t",
+                        clip_dur_val,
+                        "-filter_complex",
+                        _filt,
+                        "-map",
+                        "[v]",
+                        "-map",
+                        "0:a?",
+                        *build_video_encode_args(use_nvenc),
+                        "-c:a",
+                        "aac",
+                        "-ar",
+                        "48000",
+                        "-ac",
+                        "2",
+                        "-b:a",
+                        "192k",
+                        "-movflags",
+                        "+faststart",
+                        str(_out),
+                    ]
+
+                clip_dur_val = clip_duration
+                run_ffmpeg_encode(_build_vert, prefer_nvenc=prefer_nvenc, label=out_name)
+                saved_paths.append(str(out_path))
+                print(
+                    f"[Stage 4/4] Saved {out_name} ({format_mmss(seg.start_sec)} -> {format_mmss(seg.end_sec)})",
+                    file=sys.stderr,
+                )
+            seg.output_file = saved_paths[0] if len(saved_paths) == 1 else ", ".join(saved_paths)
         elif accurate:
-            clip_duration = f"{max(0.001, seg.end_sec - seg.start_sec):.3f}"
-            cmd = [
-                "ffmpeg",
-                "-y",
-                "-ss",
-                start_ts,
-                "-i",
-                str(input_video),
-                "-t",
-                clip_duration,
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-movflags",
-                "+faststart",
-                str(out_path),
-            ]
+            out_name = f"{idx:02d}.mp4" if sequential else f"{idx:02d}_{seg.title}{score_suffix}.mp4"
+            out_path = export_dir / out_name
+
+            def _build_acc(use_nvenc: bool, _out=out_path, _dur=clip_duration) -> list[str]:
+                return [
+                    "ffmpeg",
+                    "-y",
+                    "-hide_banner",
+                    "-ss",
+                    start_ts,
+                    "-i",
+                    str(input_video),
+                    "-t",
+                    _dur,
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a:0?",
+                    *build_video_encode_args(use_nvenc),
+                    "-c:a",
+                    "aac",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "2",
+                    "-b:a",
+                    "192k",
+                    "-movflags",
+                    "+faststart",
+                    str(_out),
+                ]
+
+            run_ffmpeg_encode(_build_acc, prefer_nvenc=prefer_nvenc, label=out_name)
+            seg.output_file = str(out_path)
+            print(
+                f"[Stage 4/4] Saved {out_name} ({format_mmss(seg.start_sec)} -> {format_mmss(seg.end_sec)})",
+                file=sys.stderr,
+            )
         else:
+            out_name = f"{idx:02d}.mp4" if sequential else f"{idx:02d}_{seg.title}{score_suffix}.mp4"
+            out_path = export_dir / out_name
             cmd = [
                 "ffmpeg",
                 "-y",
+                "-hide_banner",
                 "-ss",
                 start_ts,
                 "-to",
@@ -664,14 +969,14 @@ def cut_segments(
                 "make_zero",
                 str(out_path),
             ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            raise RuntimeError(f"FFmpeg failed cutting {out_name}:\n{res.stderr.strip()}")
-        seg.output_file = str(out_path)
-        print(
-            f"[Stage 4/4] Saved {out_name} ({format_mmss(seg.start_sec)} -> {format_mmss(seg.end_sec)})",
-            file=sys.stderr,
-        )
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode != 0:
+                raise RuntimeError(f"FFmpeg failed cutting {out_name}:\n{res.stderr.strip()}")
+            seg.output_file = str(out_path)
+            print(
+                f"[Stage 4/4] Saved {out_name} ({format_mmss(seg.start_sec)} -> {format_mmss(seg.end_sec)})",
+                file=sys.stderr,
+            )
 
     return segments
 
@@ -717,9 +1022,19 @@ def write_report(
 def build_parser() -> argparse.ArgumentParser:
     """Configure CLI arguments."""
     parser = argparse.ArgumentParser(
-        description="Automatically find and cut highlight clips from raw NVIDIA gameplay recordings using FFmpeg and Gemini."
+        description=(
+            "Automatically find and cut highlight clips (vertical-only by default in AI mode), "
+            "cut manual horizontal ranges (--clips), or trim+merge videos (--merge) using FFmpeg and Gemini. "
+            "Never modifies source files."
+        )
     )
-    parser.add_argument("input_video", type=Path, help="Path to the gameplay MP4 file.")
+    parser.add_argument(
+        "input_video",
+        type=Path,
+        nargs="?",
+        default=None,
+        help="Path to the gameplay MP4 file (omitted when using --merge).",
+    )
     parser.add_argument(
         "--model",
         default="gemini-3.8-flash",
@@ -743,6 +1058,20 @@ def build_parser() -> argparse.ArgumentParser:
         help='Manual time ranges to cut directly without Gemini, e.g. "01:15-01:45" "03:10-03:50=boss-fight".',
     )
     parser.add_argument(
+        "--merge",
+        nargs="+",
+        default=None,
+        help=(
+            "Trim and merge 2+ videos into one horizontal 16:9 file. "
+            'Syntax: FILE, FILE@START-END, FILE@START-, FILE@-END (e.g. "04.mp4" "05.mp4@00:00-01:22").'
+        ),
+    )
+    parser.add_argument(
+        "--output-name",
+        default=None,
+        help="Optional explicit filename for --merge output (e.g. 01 or boss-fight.mp4).",
+    )
+    parser.add_argument(
         "--pad",
         type=float,
         default=None,
@@ -757,31 +1086,63 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--accurate",
         action="store_true",
-        help="Re-encode cuts (H.264/AAC) for frame-exact timestamps instead of fast lossless stream copy.",
+        help="Re-encode cuts (h264_nvenc with libx264 fallback + AAC) for frame-exact timestamps.",
+    )
+    parser.add_argument(
+        "--cpu-encode",
+        action="store_true",
+        help="Disable h264_nvenc GPU encoding and force libx264 CPU encoding for re-encodes.",
     )
     parser.add_argument(
         "--format",
         dest="output_format",
         choices=OUTPUT_FORMATS,
-        default="original",
+        default=None,
         help=(
-            "Output aspect-ratio preset (default: original 16:9). Optional 1080x1920 vertical presets "
-            "for Shorts/Reels: 9x16-crop, 9x16-blur, 9x16-4x5-blur, 9x16-1x1-blur (re-encodes H.264/AAC)."
+            "Single aspect-ratio preset: original, 9x16-crop, 9x16-blur, 9x16-4x5-blur, 9x16-1x1-blur. "
+            "Defaults to 'original' for --clips/--merge, and to all 4 vertical presets (no 16:9 kept) in AI auto mode."
         ),
+    )
+    parser.add_argument(
+        "--all-vertical",
+        action="store_true",
+        help="Export all 4 vertical 1080x1920 presets into vertical/ (no 16:9 highlight files kept).",
     )
     parser.add_argument(
         "--crop-bars",
         action="store_true",
         help=(
             "Auto-detect and remove baked-in black letterbox/pillarbox bars before applying a vertical "
-            "--format preset (e.g. cinemascope games like Hellblade II). Ignored for 'original'."
+            "preset (e.g. cinemascope games like Hellblade II). Ignored for 'original'."
         ),
+    )
+    parser.add_argument(
+        "--sequential",
+        action="store_true",
+        help="Use sequential numeric filenames (01.mp4 / 01_<preset>.mp4) inside horizontal/ or vertical/.",
+    )
+    parser.add_argument(
+        "--start-index",
+        type=int,
+        default=1,
+        help="Starting clip number for filenames (default: 1).",
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=PROJECT_DIR / "output_clips",
         help="Base directory where clipped videos and clips_report.json are saved (default: ./output_clips).",
+    )
+    parser.add_argument(
+        "--out-folder",
+        type=Path,
+        default=None,
+        help="Explicit clip folder path (overrides <output-dir>/<input_stem>).",
+    )
+    parser.add_argument(
+        "--no-report",
+        action="store_true",
+        help="Skip writing clips_report.json (useful when appending extra vertical exports to an existing folder).",
     )
     parser.add_argument(
         "--dry-run",
@@ -795,7 +1156,71 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
+    is_merge = bool(args.merge)
     is_manual = bool(args.clips)
+    if is_merge and is_manual:
+        parser.error("Use either --clips or --merge, not both.")
+    if args.start_index < 1:
+        parser.error("--start-index must be >= 1.")
+
+    resolved_output_dir = args.output_dir.expanduser().resolve()
+    resolved_out_folder = args.out_folder.expanduser().resolve() if args.out_folder is not None else None
+    prefer_nvenc = (not args.cpu_encode) and is_nvenc_available()
+
+    if is_merge:
+        if resolved_out_folder is None:
+            resolved_out_folder = resolved_output_dir / "merged"
+        try:
+            parts = parse_merge_specs(args.merge)
+        except (ValueError, FileNotFoundError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
+        print(
+            json.dumps(
+                [
+                    {
+                        "video": str(p.video_path),
+                        "start": format_mmss(p.start_sec) if p.start_sec is not None else "start",
+                        "end": format_mmss(p.end_sec) if p.end_sec is not None else "end",
+                    }
+                    for p in parts
+                ],
+                indent=2,
+            )
+        )
+        if args.dry_run:
+            print("[Dry Run] Skipping merge.", file=sys.stderr)
+            return 0
+
+        merged_seg = merge_videos(
+            parts=parts,
+            out_folder=resolved_out_folder,
+            accurate=args.accurate,
+            sequential=args.sequential,
+            start_index=args.start_index,
+            output_name=args.output_name,
+            prefer_nvenc=prefer_nvenc,
+        )
+        if not args.no_report:
+            write_report(
+                report_path=resolved_out_folder / "clips_report.json",
+                input_video=parts[0].video_path,
+                mode="merge",
+                model_name=None,
+                game_name=args.game,
+                min_score=None,
+                pad_seconds=0.0,
+                duration=merged_seg.end_sec or None,
+                raw_clips=[],
+                exported_segments=[merged_seg],
+                output_format="original",
+            )
+        return 0
+
+    if args.input_video is None:
+        parser.error("input_video is required unless using --merge.")
+
     pad_seconds = args.pad if args.pad is not None else (0.0 if is_manual else 2.0)
     merge_gap = args.merge_gap if args.merge_gap is not None else (None if is_manual else 3.0)
 
@@ -812,9 +1237,11 @@ def main() -> int:
         return 1
 
     duration = get_video_duration(input_video)
-    resolved_output_dir = args.output_dir.expanduser().resolve()
+    target_folder = resolved_out_folder if resolved_out_folder is not None else (resolved_output_dir / input_video.stem)
 
     if is_manual:
+        all_vertical = bool(args.all_vertical)
+        output_format = args.output_format or "original"
         try:
             segments = parse_manual_clip_specs(
                 raw_specs=args.clips,
@@ -849,23 +1276,34 @@ def main() -> int:
             segments,
             resolved_output_dir,
             accurate=args.accurate,
-            output_format=args.output_format,
+            output_format=output_format,
             crop_bars=args.crop_bars,
+            all_vertical=all_vertical,
+            sequential=args.sequential,
+            start_index=args.start_index,
+            out_folder=resolved_out_folder,
+            prefer_nvenc=prefer_nvenc,
         )
-        write_report(
-            report_path=resolved_output_dir / input_video.stem / "clips_report.json",
-            input_video=input_video,
-            mode="manual",
-            model_name=None,
-            game_name=args.game,
-            min_score=None,
-            pad_seconds=pad_seconds,
-            duration=duration,
-            raw_clips=[],
-            exported_segments=exported,
-            output_format=args.output_format,
-        )
+        if not args.no_report:
+            write_report(
+                report_path=target_folder / "clips_report.json",
+                input_video=input_video,
+                mode="manual",
+                model_name=None,
+                game_name=args.game,
+                min_score=None,
+                pad_seconds=pad_seconds,
+                duration=duration,
+                raw_clips=[],
+                exported_segments=exported,
+                output_format="all-vertical" if all_vertical else output_format,
+            )
         return 0
+
+    # AI auto-clip mode: rule is vertical-only (all 4 presets by default, no 16:9 highlight cuts kept)
+    # unless the caller explicitly requests a single --format.
+    all_vertical = bool(args.all_vertical) or (args.output_format is None)
+    output_format = args.output_format or "all-vertical"
 
     load_dotenv(dotenv_path=PROJECT_DIR / ".env")
     load_dotenv()
@@ -907,9 +1345,38 @@ def main() -> int:
                 f"[Stage 4/4] No clips met --min-score {args.min_score}. Nothing exported.",
                 file=sys.stderr,
             )
-            clip_folder = resolved_output_dir / input_video.stem
+            if not args.no_report:
+                write_report(
+                    report_path=target_folder / "clips_report.json",
+                    input_video=input_video,
+                    mode="auto",
+                    model_name=args.model,
+                    game_name=args.game,
+                    min_score=args.min_score,
+                    pad_seconds=pad_seconds,
+                    duration=duration,
+                    raw_clips=raw_clips,
+                    exported_segments=[],
+                    output_format=output_format,
+                )
+            return 0
+
+        exported = cut_segments(
+            input_video,
+            segments,
+            resolved_output_dir,
+            accurate=args.accurate,
+            output_format="original" if all_vertical else output_format,
+            crop_bars=args.crop_bars,
+            all_vertical=all_vertical,
+            sequential=args.sequential,
+            start_index=args.start_index,
+            out_folder=resolved_out_folder,
+            prefer_nvenc=prefer_nvenc,
+        )
+        if not args.no_report:
             write_report(
-                report_path=clip_folder / "clips_report.json",
+                report_path=target_folder / "clips_report.json",
                 input_video=input_video,
                 mode="auto",
                 model_name=args.model,
@@ -918,32 +1385,9 @@ def main() -> int:
                 pad_seconds=pad_seconds,
                 duration=duration,
                 raw_clips=raw_clips,
-                exported_segments=[],
-                output_format=args.output_format,
+                exported_segments=exported,
+                output_format=output_format,
             )
-            return 0
-
-        exported = cut_segments(
-            input_video,
-            segments,
-            resolved_output_dir,
-            accurate=args.accurate,
-            output_format=args.output_format,
-            crop_bars=args.crop_bars,
-        )
-        write_report(
-            report_path=resolved_output_dir / input_video.stem / "clips_report.json",
-            input_video=input_video,
-            mode="auto",
-            model_name=args.model,
-            game_name=args.game,
-            min_score=args.min_score,
-            pad_seconds=pad_seconds,
-            duration=duration,
-            raw_clips=raw_clips,
-            exported_segments=exported,
-            output_format=args.output_format,
-        )
         return 0
     finally:
         if proxy_path.exists():
