@@ -97,13 +97,13 @@ Add `--crop-bars` when a game has baked-in black bars (e.g., `2.39:1` cinemascop
 
 ### Output Structure & Agent Skill
 
-See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/video-clipper-workflow/`](.agents/skills/video-clipper-workflow/SKILL.md) (compatible with Antigravity, Codex CLI, Cursor, and Gemini CLI; thin Claude Code pointers live in [`CLAUDE.md`](CLAUDE.md) and [`.claude/skills/video-clipper-workflow/`](.claude/skills/video-clipper-workflow/SKILL.md)) for:
+See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gameplay-clipper-workflow/`](.agents/skills/gameplay-clipper-workflow/SKILL.md) (compatible with Antigravity, Codex CLI, Cursor, and Gemini CLI; thin Claude Code pointers live in [`CLAUDE.md`](CLAUDE.md) and [`.claude/skills/gameplay-clipper-workflow/`](.claude/skills/gameplay-clipper-workflow/SKILL.md)) for:
 
 - Source-file protection guardrails (never renames/modifies/deletes raw recordings)
 - Session-start opt-in prompt for auto title & metadata generation
 - Structured `horizontal/` & `vertical/` folders with sequential filenames (`01.mp4`, `01_<preset>.mp4`) and one `metadata.txt` per video subfolder
-- Research-backed [YouTube SEO](.agents/skills/video-clipper-workflow/references/youtube-seo.md) & [Instagram Reels](.agents/skills/video-clipper-workflow/references/instagram-reels.md) guides
-- Full real-world [18-video *Senua's Saga: Hellblade II* example](.agents/skills/video-clipper-workflow/references/hellblade-2-example.md)
+- Research-backed [YouTube SEO](.agents/skills/gameplay-clipper-workflow/references/youtube-seo.md) & [Instagram Reels](.agents/skills/gameplay-clipper-workflow/references/instagram-reels.md) guides
+- Full real-world [18-video *Senua's Saga: Hellblade II* example](.agents/skills/gameplay-clipper-workflow/references/hellblade-2-example.md)
 
 ### CLI Options
 

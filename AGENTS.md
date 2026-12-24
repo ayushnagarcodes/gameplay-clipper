@@ -4,7 +4,7 @@ This repository uses the open `AGENTS.md` + `.agents/skills/` standard (compatib
 
 For full clipping, vertical export, merge, folder organization, and SEO metadata procedures, load:
 
-- **Skill:** [`.agents/skills/video-clipper-workflow/SKILL.md`](.agents/skills/video-clipper-workflow/SKILL.md)
+- **Skill:** [`.agents/skills/gameplay-clipper-workflow/SKILL.md`](.agents/skills/gameplay-clipper-workflow/SKILL.md)
 
 ## Non-Negotiable Guardrails
 

@@ -1,5 +1,5 @@
 ---
-name: video-clipper-workflow
+name: gameplay-clipper-workflow
 description: End-to-end clipping, merging, vertical Shorts/Reels formatting, black-bar removal, structured folder organization, and researched YouTube/Instagram title & metadata generation workflow for the gameplay-clipper CLI. Activate at the start of any video clipping session or whenever editing clipping conventions.
 compatibility: Requires Python 3.10+, FFmpeg/FFprobe on PATH, and optional NVIDIA GPU (CUDA/NVENC) for faster proxy/encode steps. Gemini API key (.env) required only for AI auto-clip mode.
 ---

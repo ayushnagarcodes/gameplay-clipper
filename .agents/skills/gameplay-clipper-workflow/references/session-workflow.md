@@ -7,7 +7,7 @@ Step-by-step procedure for running a complete clipping session using `clipper.py
 At the start of a new clipping session, always ask/confirm:
 
 1. **Title & metadata opt-in:** Do you want auto title & metadata generation (`metadata.txt` per video subfolder) with structured `horizontal/` and `vertical/` folders?
-2. **Source & output paths:** Confirm the raw footage folder (read-only) and target output root (e.g., `C:\Users\ayush\Videos\video-clipper\<Game Name>`).
+2. **Source & output paths:** Confirm the raw footage folder (read-only) and target output root (e.g., `C:\Users\ayush\Videos\gameplay-clipper\<Game Name>`).
 3. **Black bars check (only if any `auto` / vertical clip is requested):** Note whether the game has baked-in letterbox/pillarbox bars (if unsure, run a quick `cropdetect` check on one clip).
 
 > **Reminder:** Never rename, move, or edit raw source files.
