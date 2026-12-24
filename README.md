@@ -1,4 +1,4 @@
-# Video Clipper
+# Gameplay Clipper
 
 Automated highlight clipper and fast manual range cutter for raw gameplay and video footage (game audio only, no microphone commentary) using **FFmpeg** and the **Google Gemini API** (`google-genai`).
 

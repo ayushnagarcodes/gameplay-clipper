@@ -1,6 +1,6 @@
 # Output Structure & Naming Specification
 
-Defines the exact folder hierarchy, filename conventions, intermediate cleanup rules, and `metadata.txt` templates for `video-clipper`.
+Defines the exact folder hierarchy, filename conventions, intermediate cleanup rules, and `metadata.txt` templates for `gameplay-clipper`.
 
 ## 1. Folder Hierarchy
 

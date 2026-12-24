@@ -1,6 +1,6 @@
 # Real-World Example: Senua's Saga: Hellblade II (18-Video Session)
 
-Demonstrates how `video-clipper` handles a full game playthrough using mixed `auto` (vertical-only), manual range cuts, full copies, multi-file merges, and hybrid (`full` + `auto`) instructions—without ever touching raw source files.
+Demonstrates how `gameplay-clipper` handles a full game playthrough using mixed `auto` (vertical-only), manual range cuts, full copies, multi-file merges, and hybrid (`full` + `auto`) instructions—without ever touching raw source files.
 
 ## Game Quirks Discovered
 

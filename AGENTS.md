@@ -1,4 +1,4 @@
-# Video Clipper — Agent Instructions
+# Gameplay Clipper — Agent Instructions
 
 This repository uses the open `AGENTS.md` + `.agents/skills/` standard (compatible with Antigravity, OpenAI Codex CLI, Cursor, and Gemini CLI).
 
