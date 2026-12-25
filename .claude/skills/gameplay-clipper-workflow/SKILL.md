@@ -1,6 +1,6 @@
 ---
 name: gameplay-clipper-workflow
-description: End-to-end clipping, merging, vertical Shorts/Reels formatting, black-bar removal, structured folder organization, and researched YouTube/Instagram title & metadata generation workflow for the gameplay-clipper CLI. Activate at the start of any video clipping session or whenever editing clipping conventions.
+description: End-to-end clipping, merging, vertical Shorts/Reels formatting, black-bar removal, re-exports, opt-in thumbnails, structured folder organization, and researched YouTube/Instagram title & metadata generation workflow for the gameplay-clipper CLI. Activate at the start of any video clipping session or whenever editing clipping conventions.
 ---
 
 # Gameplay Clipper Workflow Skill (Claude Code Pointer)

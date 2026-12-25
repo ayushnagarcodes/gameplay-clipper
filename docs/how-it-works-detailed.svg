@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1998" width="1600" height="1998" role="img" aria-label="Detailed flow: the agent picks a route per video, then auto, cut, and merge routes export clips, followed by optional thumbnails and metadata">
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#6b7786"/></marker></defs>
+<rect width="1600" height="1998" fill="#0f1318"/>
+<text x="60" y="92" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="46" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">How Gameplay Clipper works</text>
+<circle cx="68" cy="138" r="8" fill="#4fd1b5"/>
+<text x="88" y="146" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">FFmpeg and clipper.py, on your PC</text>
+<circle cx="522.8" cy="138" r="8" fill="#8ea6ff"/>
+<text x="542.8" y="146" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Gemini</text>
+<circle cx="664.4" cy="138" r="8" fill="#ffb454"/>
+<text x="684.4" y="146" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="23" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Your coding agent</text>
+<rect x="60" y="190" width="722" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="60" y="206" width="6" height="64" rx="3" fill="#a9b4c0"/>
+<text x="86" y="232" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Your recordings</text>
+<text x="86" y="265" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Long, uncut gameplay videos. Only read, never changed.</text>
+<rect x="818" y="190" width="722" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="818" y="206" width="6" height="64" rx="3" fill="#a9b4c0"/>
+<text x="844" y="232" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Your instructions</text>
+<text x="844" y="265" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">“01 auto”, “02 till 8:15”, “03 + 04 merge”</text>
+<path d="M421 286V318H1179V286" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round"/>
+<path d="M800 318V348" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="356" width="1480" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="60" y="372" width="6" height="64" rx="3" fill="#ffb454"/>
+<text x="86" y="398" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">The agent plans the session</text>
+<text x="86" y="431" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Asks if you want titles and thumbnails, then picks a route for each video.</text>
+<path d="M800 452V486" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round"/>
+<path d="M295 486H1305" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round"/>
+<path d="M295 486V522" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M800 486V522" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M1305 486V522" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="530" width="470" height="92" rx="14" fill="#232b35" stroke="#ffb454" stroke-width="2"/>
+<text x="295" y="570" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="26" font-weight="700" fill="#f2f4f7" text-anchor="middle" xml:space="preserve">auto</text>
+<text x="295" y="603" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="middle" xml:space="preserve">You want the AI to find highlights</text>
+<rect x="565" y="530" width="470" height="92" rx="14" fill="#232b35" stroke="#ffb454" stroke-width="2"/>
+<text x="800" y="570" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="26" font-weight="700" fill="#f2f4f7" text-anchor="middle" xml:space="preserve">till 8:15  /  full</text>
+<text x="800" y="603" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="middle" xml:space="preserve">You know which part you want</text>
+<rect x="1070" y="530" width="470" height="92" rx="14" fill="#232b35" stroke="#ffb454" stroke-width="2"/>
+<text x="1305" y="570" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="26" font-weight="700" fill="#f2f4f7" text-anchor="middle" xml:space="preserve">merge</text>
+<text x="1305" y="603" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="middle" xml:space="preserve">You want several videos as one</text>
+<path d="M295 625V648" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="656" width="470" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="60" y="672" width="6" height="64" rx="3" fill="#4fd1b5"/>
+<text x="86" y="698" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Make a small copy</text>
+<text x="86" y="731" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">480p, 1 frame per second</text>
+<path d="M295 755V778" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="786" width="470" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="60" y="802" width="6" height="64" rx="3" fill="#8ea6ff"/>
+<text x="86" y="828" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Find the best moments</text>
+<text x="86" y="861" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Scores each one from 1 to 10</text>
+<path d="M295 885V908" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="916" width="470" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="60" y="932" width="6" height="64" rx="3" fill="#4fd1b5"/>
+<text x="86" y="958" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Keep the good ones</text>
+<text x="86" y="991" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Score 7 or more, close ones joined</text>
+<path d="M295 1015V1038" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="1046" width="470" height="126" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="60" y="1062" width="6" height="94" rx="3" fill="#4fd1b5"/>
+<text x="86" y="1088" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Export 4 vertical versions</text>
+<text x="86" y="1121" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">From the original recording,</text>
+<text x="86" y="1151" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">black bars removed if needed</text>
+<path d="M295 1175V1198" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="1206" width="470" height="66" rx="14" fill="#16302d" stroke="#4fd1b5" stroke-width="2"/>
+<text x="295" y="1248" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="middle" xml:space="preserve">vertical/</text>
+<path d="M800 625V648" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="565" y="656" width="470" height="126" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="565" y="672" width="6" height="94" rx="3" fill="#4fd1b5"/>
+<text x="591" y="698" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Part of a video</text>
+<text x="591" y="731" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Cut to the exact frame,</text>
+<text x="591" y="761" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">on the graphics card if there is one</text>
+<text x="800" y="806" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="middle" xml:space="preserve">or</text>
+<rect x="565" y="816" width="470" height="126" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="565" y="832" width="6" height="94" rx="3" fill="#4fd1b5"/>
+<text x="591" y="858" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Full video</text>
+<text x="591" y="891" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Copied as it is, in seconds,</text>
+<text x="591" y="921" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">with no quality loss</text>
+<path d="M800 945V1198" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="565" y="1206" width="470" height="66" rx="14" fill="#16302d" stroke="#4fd1b5" stroke-width="2"/>
+<text x="800" y="1248" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="middle" xml:space="preserve">horizontal/</text>
+<path d="M1305 625V648" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="1070" y="656" width="470" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="1070" y="672" width="6" height="64" rx="3" fill="#4fd1b5"/>
+<text x="1096" y="698" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Trim each part</text>
+<text x="1096" y="731" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Whole videos or any range</text>
+<path d="M1305 755V778" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="1070" y="786" width="470" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="1070" y="802" width="6" height="64" rx="3" fill="#4fd1b5"/>
+<text x="1096" y="828" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Join them into one video</text>
+<text x="1096" y="861" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Different sizes are fitted to match</text>
+<path d="M1305 885V1198" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="1070" y="1206" width="470" height="66" rx="14" fill="#16302d" stroke="#4fd1b5" stroke-width="2"/>
+<text x="1305" y="1248" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="middle" xml:space="preserve">horizontal/</text>
+<path d="M295 1272V1306" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round"/>
+<path d="M800 1272V1306" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round"/>
+<path d="M1305 1272V1306" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round"/>
+<path d="M295 1306H1305" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round"/>
+<path d="M800 1306V1334" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="1342" width="1480" height="192" rx="16" fill="none" stroke="#46515e" stroke-width="2" stroke-dasharray="8 8"/>
+<text x="88" y="1386" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Thumbnails</text>
+<text x="240.0" y="1386" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">only if you ask</text>
+<rect x="88.0" y="1410" width="445.3333333333333" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="88.0" y="1426" width="6" height="64" rx="3" fill="#4fd1b5"/>
+<text x="114.0" y="1452" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Shortlist 12 frames per clip</text>
+<text x="114.0" y="1485" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Sharp and well lit</text>
+<path d="M539.3333333333333 1458H570.3333333333333" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="577.3333333333333" y="1410" width="445.3333333333333" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="577.3333333333333" y="1426" width="6" height="64" rx="3" fill="#ffb454"/>
+<text x="603.3333333333333" y="1452" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Check them at full size</text>
+<text x="603.3333333333333" y="1485" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Skips blurry or dull frames</text>
+<path d="M1028.6666666666665 1458H1059.6666666666665" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="1066.6666666666665" y="1410" width="445.3333333333333" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="1066.6666666666665" y="1426" width="6" height="64" rx="3" fill="#4fd1b5"/>
+<text x="1092.6666666666665" y="1452" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Save the best, up to 3</text>
+<text x="1092.6666666666665" y="1485" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Cropped around the action</text>
+<path d="M800 1537V1562" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="1570" width="1480" height="192" rx="16" fill="none" stroke="#46515e" stroke-width="2"/>
+<text x="88" y="1614" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Titles and descriptions</text>
+<rect x="88.0" y="1638" width="690.0" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="88.0" y="1654" width="6" height="64" rx="3" fill="#ffb454"/>
+<text x="114.0" y="1680" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Look up the game</text>
+<text x="114.0" y="1713" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Chapters, bosses, and correct spellings</text>
+<path d="M784.0 1686H815.0" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="822.0" y="1638" width="690.0" height="96" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<rect x="822.0" y="1654" width="6" height="64" rx="3" fill="#ffb454"/>
+<text x="848.0" y="1680" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Write metadata.md</text>
+<text x="848.0" y="1713" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="21" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">For YouTube, Shorts, and Reels</text>
+<path d="M800 1765V1790" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="60" y="1798" width="1480" height="140" rx="16" fill="#16302d" stroke="#4fd1b5" stroke-width="2"/>
+<text x="88" y="1850" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="28" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">One tidy folder per video</text>
+<text x="88" y="1900" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="25" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">horizontal/</text>
+<text x="438" y="1900" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="25" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">vertical/</text>
+<text x="788" y="1900" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="25" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">thumbnails/</text>
+<text x="1138" y="1900" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="25" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">metadata.md</text>
+</svg>

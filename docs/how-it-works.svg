@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 560" width="1600" height="560" role="img" aria-label="Raw recordings and short instructions go to your agent, the clipper cuts them, and you get one organized folder">
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="#6b7786"/></marker></defs>
+<rect width="1600" height="560" fill="#0f1318"/>
+<rect x="60" y="60" width="332" height="440" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<text x="88" y="118" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">Your recordings</text>
+<path d="M399 280.0H434" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="442" y="60" width="332" height="440" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<text x="470" y="118" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">You tell the agent</text>
+<path d="M781 280.0H816" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="824" y="60" width="332" height="440" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<text x="852" y="118" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">It does the work</text>
+<path d="M1163 280.0H1198" fill="none" stroke="#6b7786" stroke-width="3" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="1206" y="60" width="332" height="440" rx="14" fill="#1a2028" stroke="#323c48" stroke-width="2"/>
+<text x="1234" y="118" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">One tidy folder</text>
+<rect x="88" y="154" width="276" height="48" rx="8" fill="#232b35" stroke="#323c48" stroke-width="1.5"/>
+<path d="M106 168l16 10l-16 10z" fill="#a9b4c0"/>
+<text x="138" y="186" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="22" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">01.mp4</text>
+<rect x="88" y="216" width="276" height="48" rx="8" fill="#232b35" stroke="#323c48" stroke-width="1.5"/>
+<path d="M106 230l16 10l-16 10z" fill="#a9b4c0"/>
+<text x="138" y="248" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="22" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">02.mp4</text>
+<rect x="88" y="278" width="276" height="48" rx="8" fill="#232b35" stroke="#323c48" stroke-width="1.5"/>
+<path d="M106 292l16 10l-16 10z" fill="#a9b4c0"/>
+<text x="138" y="310" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="22" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">03.mp4</text>
+<rect x="88" y="340" width="276" height="48" rx="8" fill="#232b35" stroke="#323c48" stroke-width="1.5"/>
+<path d="M106 354l16 10l-16 10z" fill="#a9b4c0"/>
+<text x="138" y="372" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="22" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">04.mp4</text>
+<text x="88" y="448" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Long, uncut videos.</text>
+<text x="88" y="476" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Never changed.</text>
+<rect x="470" y="154" width="276" height="50" rx="8" fill="#232b35" stroke="#ffb454" stroke-width="2"/>
+<text x="488" y="187" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="23" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">01 auto</text>
+<text x="470" y="234" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">AI finds the highlights</text>
+<rect x="470" y="262" width="276" height="50" rx="8" fill="#232b35" stroke="#ffb454" stroke-width="2"/>
+<text x="488" y="295" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="23" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">02 till 8:15</text>
+<text x="470" y="342" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Cuts that part</text>
+<rect x="470" y="370" width="276" height="50" rx="8" fill="#232b35" stroke="#ffb454" stroke-width="2"/>
+<text x="488" y="403" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="23" font-weight="400" fill="#f2f4f7" text-anchor="start" xml:space="preserve">03 + 04 merge</text>
+<text x="470" y="450" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Joins them into one</text>
+<circle cx="860" cy="165" r="8" fill="#8ea6ff"/>
+<text x="882" y="172" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#8ea6ff" text-anchor="start" xml:space="preserve">Gemini</text>
+<text x="882" y="203" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Finds the best</text>
+<text x="882" y="231" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">moments</text>
+<circle cx="860" cy="277" r="8" fill="#4fd1b5"/>
+<text x="882" y="284" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#4fd1b5" text-anchor="start" xml:space="preserve">FFmpeg</text>
+<text x="882" y="315" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Cuts, joins, and makes</text>
+<text x="882" y="343" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">vertical versions</text>
+<circle cx="860" cy="389" r="8" fill="#ffb454"/>
+<text x="882" y="396" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="25" font-weight="700" fill="#ffb454" text-anchor="start" xml:space="preserve">Agent</text>
+<text x="882" y="427" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Writes titles, tags,</text>
+<text x="882" y="455" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">and descriptions</text>
+<text x="1234" y="172" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="24" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">horizontal/</text>
+<text x="1234" y="203" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Full videos for YouTube</text>
+<text x="1234" y="256" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="24" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">vertical/</text>
+<text x="1234" y="287" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Shorts and Reels</text>
+<text x="1234" y="340" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="24" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">thumbnails/</text>
+<text x="1234" y="371" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">If you want them</text>
+<text x="1234" y="424" font-family="Menlo, Consolas, 'Courier New', monospace" font-size="24" font-weight="700" fill="#f2f4f7" text-anchor="start" xml:space="preserve">metadata.md</text>
+<text x="1234" y="455" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="22" font-weight="400" fill="#a9b4c0" text-anchor="start" xml:space="preserve">Titles and descriptions</text>
+</svg>

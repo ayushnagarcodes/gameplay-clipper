@@ -1,6 +1,40 @@
 # Gameplay Clipper
 
-Automated highlight clipper and fast manual range cutter for raw gameplay and video footage (game audio only, no microphone commentary) using **FFmpeg** and the **Google Gemini API** (`google-genai`).
+Turn raw gameplay recordings into clips that are ready to post. Point your AI coding agent at this repo, tell it what you want from each video, and get back one tidy folder: horizontal videos for YouTube, vertical versions for Shorts and Reels, titles, descriptions, and thumbnails if you ask for them.
+
+It runs on your own PC with **FFmpeg**, uses the **Google Gemini API** (the free tier is enough) to find highlights, and never changes your original recordings. It is built for footage with game audio only, without microphone commentary.
+
+![Your recordings and short instructions go to your agent. Gemini finds the best moments, FFmpeg cuts them, and the agent writes the titles. You get one tidy folder.](docs/how-it-works.svg)
+
+## Why I built this
+
+I play a lot of video games, and I wanted one place to keep my best moments. Not for views, just a record I can show my friends.
+
+NVIDIA Instant Replay saved the gameplay, but I still had to find the good parts, cut them, and turn each one into a vertical video. I couldn't find an app that did this quickly, and even in Premiere Pro every clip adds more export time. So I built this.
+
+I used it on my *Senua's Saga: Hellblade II* playthrough: 18 recordings, about 2.5 hours of gameplay. I got 10 horizontal videos and 13 highlights in 4 vertical versions each, and the video work took a little over 30 minutes on an RTX 5060. See the [full example](.agents/skills/gameplay-clipper-workflow/references/hellblade-2-example.md).
+
+## Use it with your coding agent
+
+Finish the [setup](#setup), open this repo in Claude Code, Antigravity, Codex, or Cursor, and say what you want from each video:
+
+```text
+Clip the videos in C:\Videos\Hellblade II
+
+01 auto
+02 till 8:15
+03 6:39 to 9:55
+04 full + 05 till 1:22, merge
+```
+
+`auto` lets Gemini find the highlights and exports vertical clips. Everything else is cut exactly as you say, without Gemini. You can also run every command yourself, see [Usage](#usage).
+
+<details>
+<summary><strong>See the full process</strong></summary>
+
+![Detailed flow: the agent picks a route for each video. Auto finds highlights with Gemini and exports vertical clips. Timestamps, full copies, and merges export horizontal videos. Optional thumbnails and metadata follow.](docs/how-it-works-detailed.svg)
+
+</details>
 
 ## Why it's fast (and different from typical clippers)
 
@@ -21,7 +55,7 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 - **Opt-In Vertical Export & Auto Black-Bar Cropping (`--format`, `--all-vertical`, `--crop-bars`):** Generate `1080×1920` H.264/AAC vertical clips for YouTube Shorts & Instagram Reels with optional automatic removal of baked-in letterbox/pillarbox black bars (via FFmpeg `cropdetect`) before applying blur/crop layouts. Exporting all 4 presets decodes the source once and falls back to one export per preset if the GPU can't run them together.
 - **GPU-Accelerated Frame-Exact Cuts (`--accurate`):** Uses `h264_nvenc` on NVIDIA GPUs or `h264_videotoolbox` on macOS (with automatic `libx264` CPU fallback) for fast frame-exact trims, merges, and vertical encodes.
 - **Thumbnails (`--find-thumbnails`):** Shortlists sharp, well-lit frames from the raw recording. Your coding agent or Gemini picks the best, and they are saved without black bars, cropped around the action. Use `--thumbnail` to save one exact frame.
-- **Cross-Agent Workflow Skill (`AGENTS.md` + `.agents/skills/`):** Ships a full reusable skill bundle covering source-file safety guardrails, session-start metadata opt-in checks, `horizontal/` & `vertical/` folder structure, and research-backed YouTube/Instagram title & metadata generation.
+- **Cross-Agent Workflow Skill (`AGENTS.md` + `.agents/skills/`):** Ships a full reusable skill bundle covering source-file safety guardrails, session-start metadata and thumbnail opt-in checks, `horizontal/` & `vertical/` folder structure, and research-backed YouTube/Instagram title & metadata generation.
 
 ## Prerequisites
 
@@ -159,8 +193,8 @@ Images are saved as `thumbnails/01.jpg` and `thumbnails/01_<preset>.jpg` in each
 See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gameplay-clipper-workflow/`](.agents/skills/gameplay-clipper-workflow/SKILL.md) (compatible with Antigravity, Codex CLI, Cursor, and Gemini CLI; thin Claude Code pointers live in [`CLAUDE.md`](CLAUDE.md) and [`.claude/skills/gameplay-clipper-workflow/`](.claude/skills/gameplay-clipper-workflow/SKILL.md)) for:
 
 - Source-file protection guardrails (never renames/modifies/deletes raw recordings)
-- Session-start opt-in prompt for auto title & metadata generation
-- Structured `horizontal/` & `vertical/` folders with sequential filenames (`01.mp4`, `01_<preset>.mp4`) one `metadata.md` per video subfolder, and saved `thumbnails/`
+- Session-start opt-in prompts for auto title & metadata generation, and for thumbnails
+- Structured `horizontal/` & `vertical/` folders with sequential filenames (`01.mp4`, `01_<preset>.mp4`), one `metadata.md` per video subfolder, and opt-in `thumbnails/`
 - One report per mode (`clips_report_auto.json`, `clips_report_manual.json`, `clips_report_merge.json`)
 - Research-backed [YouTube SEO](.agents/skills/gameplay-clipper-workflow/references/youtube-seo.md) & [Instagram Reels](.agents/skills/gameplay-clipper-workflow/references/instagram-reels.md) guides
 - Full real-world [18-video *Senua's Saga: Hellblade II* example](.agents/skills/gameplay-clipper-workflow/references/hellblade-2-example.md)

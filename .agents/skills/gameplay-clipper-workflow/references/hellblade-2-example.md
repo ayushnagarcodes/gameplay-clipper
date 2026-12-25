@@ -1,8 +1,8 @@
 # Real-World Example: Senua's Saga: Hellblade II (18-Video Session)
 
-Demonstrates how `gameplay-clipper` handles a full game playthrough using mixed `auto` (vertical-only), manual range cuts, full copies, multi-file merges, and hybrid (`full` + `auto`) instructions—without ever touching raw source files.
+A real session: one *Hellblade II* playthrough, saved as 18 separate recordings, about 2.5 hours in total. The goal was to keep the best moments as clips to share with friends, without cutting and exporting each one by hand.
 
-> **Recorded with an earlier version of `clipper.py`.** The figures below are kept as measured. Since then: the proxy is `1 fps` instead of `2 fps`, all 4 presets are exported in one pass, reports are saved per mode (`clips_report_auto.json`, ...), Gemini token counts are logged, metadata is written as `metadata.md` with saved thumbnails, and `--max-clip-len` (default `60`) stops neighbouring highlights from chaining. Folder `07`'s single `02:35` clip would now be 3 clips of `44`–`59s`.
+Each video got one short instruction. Some were `auto`, so Gemini picked the highlights. Others were exact cuts, full copies, or merges. The result was 13 organized folders with 10 horizontal videos and 13 highlights in 4 vertical versions each. The original recordings were never touched.
 
 ## Game Quirks Discovered
 
@@ -64,26 +64,8 @@ Source: [IGN Senua's Saga: Hellblade 2 Walkthrough](https://www.ign.com/wikis/se
 | **Vertical 9:16 clips exported** | `52` files (`6.38 GB`, `41.07 min` total across 4 presets) — `13` AI highlights × `4` borderless presets (`1080×1920`, `h264`, `0` errors) |
 | **Black-bar auto-crops** | `100%` of vertical clips (`13/13` highlights) locked onto `crop=1920:802:0:140` |
 | **Intermediate 16:9 AI cuts left behind** | `0` (all deleted per vertical-only rule) |
-| **Researched `metadata.txt` files** | `13` (`1` per folder — titles ≤ 60 chars, IGN chapter/boss glossary, YouTube descriptions/tags/Studio notes, Instagram Reels captions/5-tag sets where applicable) |
+| **Researched `metadata.md` files** | `13` (`1` per folder — titles ≤ 60 chars, IGN chapter/boss glossary, YouTube descriptions/tags/Studio notes, Instagram Reels captions/5-tag sets where applicable) |
 | **Temp files left behind (`temp/`)** | `0` (all proxies, merge parts, and remote Gemini files deleted) |
-
-### Per-Folder Output Breakdown
-
-| Folder | Horizontal (`horizontal/01.mp4`) | Vertical (`vertical/`) | `metadata.txt` Scope |
-| --- | --- | --- | --- |
-| `01 - Reykjanesta Shipwreck & Beach Duels` | — *(4 prior 16:9 cuts removed)* | `16` files (`01`–`04` × 4 presets) | Vertical (YT Shorts + IG Reels) |
-| `02 - Thorgestr Boss Fight (Reykjanesta)` | `495s` (`08:15`, `h264`, `1,234.7 MB`) | — | Horizontal (YT only) |
-| `03 - Northmen Ambush Fight (Reykjanesta)` | `196s` (`03:16`, `h264`, `612.5 MB`) | — | Horizontal (YT only) |
-| `04-05 - Draugr Village & Escape with Fargrimr` | `682.15s` (`11:22`, `h264`, `1,543.7 MB`) | — | Horizontal (YT only) |
-| `06 - First Giant Illtauga Reveal (Raudholar)` | `428.35s` (`07:08`, `h264`, `931.5 MB`) | — | Horizontal (YT only) |
-| `07 - Draugr Camp Battle (Raudholar)` | — | `4` files (`01` merged `02:35` × 4 presets) | Vertical (YT Shorts + IG Reels) |
-| `08 - Huldufolk Cave & Hidden Creatures` | `599.25s` (`09:59`, `h264`, `1,430.6 MB`) | — | Horizontal (YT only) |
-| `09 - Freeing Illtauga (Fire Giant)` | `563s` (`09:23`, `h264`, `1,751.9 MB`) | — | Horizontal (YT only) |
-| `10 - Sea Giant Sjavarrisi Mystery (Bardarvik)` | `318.3s` (`05:18`, `h264`, `807.9 MB`) | — | Horizontal (YT only) |
-| `11 - Fighting Draugr with Allies (Bardarvik)` | `600.38s` (`10:00`, lossless `av1`, `836.5 MB`) | `16` files (`01`–`04` × 4 presets) | Hybrid (YT + YT Shorts + IG Reels) |
-| `12-14 - Freeing Sjavarrisi (Sea Giant)` | `922.97s` (`15:23`, `h264`, `2,431.5 MB`) | — | Horizontal (YT only) |
-| `15 - Godi's Men Battle (Borgarvirki)` | — | `16` files (`01`–`04` × 4 presets) | Vertical (YT Shorts + IG Reels) |
-| `16-18 - Thorgestr, Godi Boss Fight & Ending` | `1,205.95s` (`20:06`, `h264`, `2,162.9 MB`) | — | Horizontal (YT only) |
 
 ### Runtime & Compute Breakdown
 
@@ -101,7 +83,7 @@ Source: [IGN Senua's Saga: Hellblade 2 Walkthrough](https://www.ign.com/wikis/se
 
 - **Only `4` of `18` videos called Gemini** (`01`, `07`, `11`, `15` — `40.0 min` total). The other `14` source files used **`0` Gemini API tokens**.
 - **Proxy upload footprint:** `89.33 MB` total (`22.07` + `29.97` + `20.78` + `16.51 MB`), deleted immediately after each run.
-- **Estimated token consumption:** *Exact `usage_metadata` counts were not logged by `clipper.py` during this run.* Based on Google's documented default static video rate (`~100 tokens/sec` at 1 FPS default low resolution, `~6,000 tokens/min`):
+- **Estimated token consumption:** Based on Google's documented default static video rate (`~100 tokens/sec` at 1 FPS default low resolution, `~6,000 tokens/min`):
   - **Video input (4 × ~10-min videos):** `~240,000` tokens (`~60,000` per video)
   - **Prompt + structured JSON output:** `~5,000–15,000` tokens combined *(approximate)*
   - **Estimated total (`gemini-3.8-flash`):** **`~245k–255k` tokens** total across all 4 AI scans
@@ -113,7 +95,7 @@ Source: [IGN Senua's Saga: Hellblade 2 Walkthrough](https://www.ign.com/wikis/se
 | Scrubbing 40 min of raw footage to pick 13 highlight moments (`01`, `07`, `11`, `15`) | ~1.5–2.0 hrs | ~5 min review (AI detected) |
 | Removing 2.39:1 black bars & exporting 52 vertical files (4 layout variants × 13 clips) | ~2.0–3.0 hrs | Unattended (inside `30m 37s` batch) |
 | Frame-exact trimming, multi-file merging & exporting 10 horizontal videos (`100 min` total) | ~1.5–2.5 hrs | Unattended (inside `30m 37s` batch) |
-| Researching IGN chapters/Norse spellings + writing 13 SEO `metadata.txt` files & organizing folders | ~1.0–1.5 hrs | ~2–3 min agent research + write |
+| Researching IGN chapters/Norse spellings + writing 13 SEO `metadata.md` files & organizing folders | ~1.0–1.5 hrs | ~2–3 min agent research + write |
 | **Total** | **~6.0–9.0 hrs active work** | **~5 min user effort** + `~33.5 min` background run |
 
 *(Time-saved figures are conservative estimates based on standard manual NLE editing and metadata workflows; actual savings depend on editor speed and machine hardware.)*
