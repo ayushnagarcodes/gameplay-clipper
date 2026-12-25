@@ -14,6 +14,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -46,11 +47,29 @@ BLUR_BACKGROUND_FILTER = (
 )
 BLUR_OVERLAY_FILTER = "overlay=(W-w)/2:(H-h)/2,setsar=1"
 
+MIN_BAR_PX = 16
+
 DEFAULT_MIN_SCORE = 7
 DEFAULT_AI_PAD = 2.0
 DEFAULT_AI_MERGE_GAP = 3.0
 DEFAULT_AI_MAX_CLIP_LEN = 60.0
 DEFAULT_AI_TIMEOUT = 300.0
+
+THUMBNAIL_SCAN_FPS = 30
+THUMBNAIL_GRID = (12, 6)
+THUMBNAIL_BATCH = 12  # Candidates per clip and round.
+THUMBNAIL_ROUNDS = 3
+THUMBNAIL_KEEP = 3
+THUMBNAIL_MIN_SCORE = 7
+THUMBNAIL_VERTICAL_FORMAT = "9x16-1x1-blur"
+# Shape of the part of the frame each format shows. None keeps the whole frame.
+THUMBNAIL_ASPECTS = {
+    "original": 16 / 9,
+    "9x16-crop": 9 / 16,
+    "9x16-4x5-blur": 4 / 5,
+    "9x16-1x1-blur": 1.0,
+    "9x16-blur": None,
+}
 
 RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_TIMEOUT_ATTEMPTS = 2
@@ -71,6 +90,20 @@ Rules:
 - If nothing notable happens in the recording, return an empty list."""
 
 
+THUMBNAIL_PROMPT_TEMPLATE = """You are choosing the thumbnail for a gameplay clip from {game_name}. The numbered frames above are the shortlist.
+
+Reject a frame if any of these is true:
+- The main character, face, or weapon is blurred, smeared, or shows compression glitches. Sharp sparks or symbols do not make up for a blurred subject.
+- Hair, an object, or an effect covers the face or the main action.
+- Nothing is happening: walking, an empty view, or a character seen only from behind with no action.
+- It is too dark to read at phone size.
+
+A good frame has a clear subject, a readable action or emotion, and makes sense without the video.
+Return only the frames you would really publish, best first, at most 3. Return an empty list if none are good enough. Do not lower the bar to fill the list.
+Score 1-10, where 7 means good enough to publish. focus_x is the horizontal centre of the action, from 0 (left edge) to 1 (right edge).
+"""
+
+
 class UsageError(ValueError):
     """Problem the user can fix; reported as a one-line error instead of a traceback."""
 
@@ -84,6 +117,15 @@ class HighlightClip(BaseModel):
     event_type: str = Field(description="Category of gameplay moment (e.g. parry, finisher, boss_phase, vista).")
     reason: str = Field(description="Brief explanation of the visual/audio cues that make this a highlight.")
     hype_score: int = Field(ge=1, le=10, description="Strict highlight score from 1 to 10.")
+
+
+class ThumbnailPick(BaseModel):
+    """One thumbnail frame chosen by Gemini."""
+
+    frame: int = Field(description="Number of the frame, as labelled.")
+    score: int = Field(ge=1, le=10, description="How well it works as a thumbnail, from 1 to 10.")
+    focus_x: float = Field(description="Horizontal centre of the action, from 0 (left) to 1 (right).")
+    reason: str = Field(description="One short sentence on why it works.")
 
 
 @dataclass
@@ -314,6 +356,21 @@ def call_with_retry(func: Callable[[], Any], label: str, max_retries: int = 5) -
             )
             time.sleep(delay)
             delay *= 2
+
+
+def load_api_key() -> str:
+    """Return GEMINI_API_KEY from .env or the environment, or an empty string."""
+    load_dotenv(dotenv_path=PROJECT_DIR / ".env")
+    load_dotenv()
+    return os.getenv("GEMINI_API_KEY", "").strip()
+
+
+def make_gemini_client(api_key: str, timeout_sec: float) -> genai.Client:
+    """Create a Gemini client that gives up on a request after timeout_sec."""
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=round(timeout_sec * 1000)),  # Milliseconds.
+    )
 
 
 def delete_remote_file(client: genai.Client, name: str) -> None:
@@ -612,24 +669,18 @@ def get_video_dimensions(video_path: Path) -> tuple[int, int] | None:
         return None
 
 
-def detect_black_bars_crop(
+def detect_picture_box(
     input_video: Path,
     start_sec: float,
     end_sec: float,
-    src_dims: tuple[int, int] | None = None,
+    src_dims: tuple[int, int],
     samples: int = 7,
-    min_bar_px: int = 16,
-) -> str | None:
-    """Detect baked-in black letterbox/pillarbox bars across a segment via FFmpeg cropdetect.
+) -> tuple[int, int, int, int] | None:
+    """Find the (width, height, x, y) of the picture inside any black bars, via FFmpeg cropdetect.
 
-    Returns an FFmpeg crop filter string like 'crop=1920:802:0:140', or None when no
-    meaningful black bars are detected. Uses the most frequent detected box (tie-breaking
+    Returns None if every sample was too dark to tell. Uses the most frequent box (tie-breaking
     toward the larger area) so rare fades or brief subtitles inside the bars do not skew it.
     """
-    if src_dims is None:
-        src_dims = get_video_dimensions(input_video)
-    if src_dims is None:
-        return None
     src_w, src_h = src_dims
     span = max(0.5, end_sec - start_sec)
 
@@ -671,17 +722,43 @@ def detect_black_bars_crop(
         return None
 
     # Prefer the most frequent crop box; tie-break toward larger area to avoid over-cropping.
-    best_w, best_h, best_x, best_y = max(
-        detections.items(),
-        key=lambda item: (item[1], item[0][0] * item[0][1]),
-    )[0]
+    return max(detections.items(), key=lambda item: (item[1], item[0][0] * item[0][1]))[0]
 
-    removed_w = src_w - best_w
-    removed_h = src_h - best_h
-    if removed_w < min_bar_px and removed_h < min_bar_px:
-        return None
 
-    return f"crop={best_w}:{best_h}:{best_x}:{best_y}"
+class BlackBars:
+    """Finds the baked-in black bars of one recording, for any range in it.
+
+    Bars rarely change during a recording, but dark scenes hide the picture's edges and give a wrong
+    box on short ranges. So the box comes from the whole recording, and a range only overrides it when
+    its picture clearly fills the frame, such as a full-screen cutscene in a letterboxed game.
+    """
+
+    def __init__(self, input_video: Path) -> None:
+        self.input_video = input_video
+        self.dims = get_video_dimensions(input_video)
+        duration = get_video_duration(input_video)
+        self.recording_box = (
+            detect_picture_box(input_video, 0.0, duration, self.dims, samples=21) if self.dims and duration else None
+        )
+
+    def _fills_frame(self, box: tuple[int, int, int, int]) -> bool:
+        return self.dims[0] - box[0] < MIN_BAR_PX and self.dims[1] - box[1] < MIN_BAR_PX
+
+    def _is_real(self, box: tuple[int, int, int, int] | None) -> bool:
+        """Real bars are the same size on both sides. Dark scenery at an edge is not."""
+        if box is None or self._fills_frame(box):
+            return False
+        width, height, left, top = box
+        return all(abs(gap) <= MIN_BAR_PX / 2 for gap in (self.dims[0] - width - 2 * left, self.dims[1] - height - 2 * top))
+
+    def crop_for(self, start_sec: float, end_sec: float) -> str | None:
+        """Return a crop filter like 'crop=1920:802:0:140', or None when there are no bars to remove."""
+        if self.dims is None:
+            return None
+        box = detect_picture_box(self.input_video, start_sec, end_sec, self.dims)
+        if self._is_real(self.recording_box) and (box is None or not self._fills_frame(box)):
+            box = self.recording_box
+        return "crop={}:{}:{}:{}".format(*box) if self._is_real(box) else None
 
 
 def build_vertical_filter(output_format: str, pre_crop: str | None = None) -> str:
@@ -1039,6 +1116,435 @@ def merge_videos(
     )
 
 
+def parse_thumbnail_specs(raw_specs: list[str]) -> list[tuple[Path, float]]:
+    """Parse FILE@TIME specs into (clip, seconds). The file name may contain * to match all vertical presets."""
+    shots: list[tuple[Path, float]] = []
+    for spec in raw_specs:
+        path_str, separator, time_str = spec.strip().rpartition("@")
+        if not separator:
+            raise UsageError(f"Invalid thumbnail {spec!r}. Expected FILE@TIME (e.g. 01.mp4@00:12).")
+        try:
+            time_sec = parse_timestamp(time_str)
+        except ValueError as exc:
+            raise UsageError(f"Invalid thumbnail {spec!r}: {exc}") from None
+
+        path = Path(path_str).expanduser()
+        path = path.parent.resolve() / path.name
+        # Only the file name is a pattern, so folders with [ or * in their name still work.
+        clips = [path] if path.is_file() else sorted(p for p in path.parent.glob(path.name) if p.is_file())
+        if not clips:
+            raise UsageError(f"Thumbnail video not found: {path}")
+        for clip in clips:
+            duration = get_video_duration(clip)
+            if duration is not None and time_sec >= duration:
+                raise UsageError(f"Thumbnail time {time_str} is past the end of {clip.name} ({format_mmss(duration)}).")
+            shots.append((clip, time_sec))
+    return shots
+
+
+def grab_frame(video: Path, time_sec: float, out_path: Path, video_filter: str = "") -> None:
+    """Save the frame at time_sec as a high-quality JPEG."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # FFmpeg reports success without writing anything when no frame is found, so write to a
+    # temporary name and only replace an earlier image once a new one exists.
+    temp_path = out_path.with_name(f".{out_path.stem}.tmp.jpg")
+    # JPEG viewers assume full-range BT.601, while HD video is limited-range BT.709.
+    jpeg_colour = "scale=out_color_matrix=bt601:out_range=pc"
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner",
+        "-ss", format_ffmpeg_timestamp(time_sec),
+        "-i", str(video),
+        "-map", "0:v:0",
+        "-frames:v", "1",
+        "-vf", f"{video_filter},{jpeg_colour}" if video_filter else jpeg_colour,
+        "-q:v", "2",
+        "-update", "1",
+        str(temp_path),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0 or not temp_path.exists():
+        temp_path.unlink(missing_ok=True)
+        raise RuntimeError(f"FFmpeg failed saving a thumbnail from {video.name}:\n{res.stderr.strip()}")
+    temp_path.replace(out_path)
+
+
+def save_thumbnails(shots: list[tuple[Path, float]], output_dir: Path, out_folder: Path | None) -> list[Path]:
+    """Save one full-resolution JPEG per shot as <video folder>/thumbnails/<clip name>.jpg.
+
+    Clips inside horizontal/ or vertical/ use their parent video folder. Any other video, such as a
+    raw recording, uses <output_dir>/<stem>, so nothing is written next to source footage.
+    """
+    outputs: dict[Path, tuple[Path, float]] = {}
+    for clip, time_sec in shots:
+        if out_folder is not None:
+            folder = out_folder
+        elif clip.parent.name in ("horizontal", "vertical"):
+            folder = clip.parent.parent
+        else:
+            folder = output_dir / clip.stem
+        out_path = folder / "thumbnails" / f"{clip.stem}.jpg"
+        if out_path in outputs:
+            raise UsageError(f"Two thumbnails would be saved as {out_path}. Pass one time per clip.")
+        outputs[out_path] = (clip, time_sec)
+
+    for out_path, (clip, time_sec) in outputs.items():
+        grab_frame(clip, time_sec, out_path)
+        print(f"[Thumbnail] Saved {out_path} (frame at {format_mmss(time_sec)})", file=sys.stderr)
+    return list(outputs)
+
+
+@dataclass
+class ThumbnailTarget:
+    """One time range to search for thumbnails, and where its images go."""
+
+    clip_id: str  # "h01" / "v01" for exported clips, "t07m46s" for a range of any other video.
+    source: Path
+    start_sec: float
+    end_sec: float
+    folder: Path
+    output_format: str
+
+
+def load_thumbnail_report(report_path: Path, input_video: Path | None, out_folder: Path | None) -> list[ThumbnailTarget]:
+    """Turn every exported clip of a saved AI or manual report into a thumbnail target in the raw recording."""
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        clips = report["exported_clips"]
+        mode = report["mode"]
+        source = (input_video or Path(report["input_video"])).expanduser().resolve()
+        output_format = report.get("output_format") or "original"
+        ranges = [(float(c["start_sec"]), float(c["end_sec"]), c.get("output_file") or "") for c in clips]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise UsageError(f"Cannot read a clip report from {report_path}.") from None
+    if mode not in ("auto", "manual"):
+        raise UsageError("Merged videos have no single source. Pass the merged file instead, e.g. horizontal/01.mp4.")
+    if not ranges:
+        raise UsageError(f"{report_path} has no exported clips yet. Export them first.")
+    if not source.is_file():
+        raise UsageError(f"Input video not found: {source}. Pass its current path as input_video.")
+
+    vertical = output_format != "original"
+    targets = []
+    for index, (start, end, output_file) in enumerate(ranges, start=1):
+        # Reports from Windows use backslashes, which Path does not split on other systems.
+        name = re.split(r"[\\/]", output_file.splitlines()[0])[-1] if output_file else ""
+        number = re.match(r"\d+(?=[_.])", name)
+        targets.append(
+            ThumbnailTarget(
+                clip_id=f"{'v' if vertical else 'h'}{int(number.group()) if number else index:02d}",
+                source=source,
+                start_sec=start,
+                end_sec=end,
+                folder=out_folder or report_path.parent,
+                output_format=THUMBNAIL_VERTICAL_FORMAT if vertical else "original",
+            )
+        )
+    return targets
+
+
+def parse_thumbnail_targets(
+    raw_specs: list[str], input_video: Path | None, output_dir: Path, out_folder: Path | None
+) -> list[ThumbnailTarget]:
+    """Parse --find-thumbnails values: a clip report, a video file, or FILE@START-END."""
+    targets: list[ThumbnailTarget] = []
+    for spec in raw_specs:
+        path = Path(spec.strip()).expanduser().resolve()
+        start_sec: float | None = None
+        end_sec: float | None = None
+        if not path.is_file() and "@" in spec:
+            path_str, range_str = spec.strip().rsplit("@", 1)
+            path = Path(path_str).expanduser().resolve()
+            start_sec, end_sec = parse_time_range(range_str, spec)
+        if not path.is_file():
+            raise UsageError(f"Not found: {path}")
+        if path.suffix.lower() == ".json":
+            targets.extend(load_thumbnail_report(path, input_video, out_folder))
+            continue
+        if path.parent.name == "vertical":
+            raise UsageError(
+                f"{path.name} is already cropped. Pass the folder's clips_report_*.json so thumbnails come from "
+                "the full recording."
+            )
+        duration = get_video_duration(path)
+        start = start_sec or 0.0
+        end = min(x for x in (end_sec, duration) if x is not None) if (end_sec or duration) else None
+        if end is None or end <= start:
+            raise UsageError(f"Nothing to search in {spec!r}. Check the time range.")
+        exported = path.parent.name == "horizontal"
+        whole_clip = exported and start_sec is None and end_sec is None
+        targets.append(
+            ThumbnailTarget(
+                clip_id=f"h{slugify(path.stem, 24)}" if whole_clip else f"t{format_filename_time(start)}",
+                source=path,
+                start_sec=start,
+                end_sec=end,
+                folder=out_folder or (path.parent.parent if exported else output_dir / path.stem),
+                output_format="original",
+            )
+        )
+    repeated = [clip_id for clip_id, n in Counter((t.folder, t.clip_id) for t in targets).items() if n > 1]
+    if repeated:
+        raise UsageError(f"Clip {repeated[0][1]} was passed twice.")
+    return targets
+
+
+def rank_thumbnail_frames(target: ThumbnailTarget, bars_crop: str | None) -> list[tuple[float, float]]:
+    """Return (time, brightness) of promising frames, best first, spread across the range.
+
+    FFmpeg shrinks each frame to a grid of edge strength above a grid of colour, so no image library is
+    needed. The score only makes a shortlist: sparks and symbols also look sharp, so someone has to look.
+    """
+    cols, rows = THUMBNAIL_GRID
+    small = f"scale={cols}:{rows}:flags=area,format=rgb24"
+    graph = (
+        f"{f'{bars_crop},' if bars_crop else ''}fps={THUMBNAIL_SCAN_FPS}:start_time=0:round=up,scale=640:-2,split[a][b];"
+        f"[a]format=gray,convolution=0m='0 -1 0 -1 4 -1 0 -1 0':0rdiv=2,{small}[edges];[b]{small}[colour];"
+        "[edges][colour]vstack"
+    )
+    cmd = [
+        "ffmpeg", "-v", "error",
+        "-ss", format_ffmpeg_timestamp(target.start_sec),
+        "-t", f"{target.end_sec - target.start_sec:.3f}",
+        "-i", str(target.source),
+        "-filter_complex", graph,
+        "-an", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    res = subprocess.run(cmd, capture_output=True)
+    grid_bytes = cols * rows * 3
+    frame_bytes = grid_bytes * 2
+    count = len(res.stdout) // frame_bytes
+    if res.returncode != 0 or not count:
+        raise RuntimeError(f"FFmpeg could not scan {target.source.name}:\n{res.stderr.decode(errors='replace').strip()}")
+
+    # The subject is rarely in the outer columns or the top row.
+    centre = [(r * cols + c) * 3 for r in range(1, rows) for c in range(2, cols - 2)]
+    sharpness, brightness, colour = [], [], []
+    for i in range(count):
+        edges = res.stdout[i * frame_bytes : i * frame_bytes + grid_bytes]
+        pixels = res.stdout[i * frame_bytes + grid_bytes : (i + 1) * frame_bytes]
+        tiles = sorted((edges[offset] for offset in centre), reverse=True)
+        # Skip the few strongest tiles, which are usually sparks, and score the detail around them.
+        sharpness.append(math.log1p(sum(tiles[3:15]) / 12))
+        brightness.append(sum(pixels) / grid_bytes)
+        colour.append(sum(max(pixels[p : p + 3]) - min(pixels[p : p + 3]) for p in range(0, grid_bytes, 3)))
+
+    def _standardise(values: list[float]) -> list[float]:
+        mean = sum(values) / count
+        spread = math.sqrt(sum((v - mean) ** 2 for v in values) / count) or 1.0
+        return [(v - mean) / spread for v in values]
+
+    scores = [
+        s + 0.5 * b + 0.3 * c
+        for s, b, c in zip(
+            _standardise(sharpness), _standardise([min(b, 110.0) for b in brightness]), _standardise(colour)
+        )
+    ]
+    span = target.end_sec - target.start_sec
+    gap = min(1.5, span / (THUMBNAIL_BATCH * 1.5)) * THUMBNAIL_SCAN_FPS
+    best_first = sorted(range(count), key=lambda i: -scores[i])
+    chosen: list[int] = []
+    for round_no in range(1, THUMBNAIL_ROUNDS + 1):
+        # Later rounds may sit closer together, so short clips do not run out of frames.
+        for i in best_first:
+            if len(chosen) == THUMBNAIL_BATCH * round_no:
+                break
+            if all(abs(i - other) >= max(1.0, gap / round_no) for other in chosen):
+                chosen.append(i)
+    return [(target.start_sec + i / THUMBNAIL_SCAN_FPS, brightness[i]) for i in chosen]
+
+
+def save_candidates(
+    target: ThumbnailTarget, ranked: list[tuple[float, float]], round_no: int, bars_crop: str | None
+) -> list[dict[str, Any]]:
+    """Save one round of full-size candidate frames plus a contact sheet, and record them in candidates.json."""
+    folder = target.folder / "thumbnails" / "candidates"
+    first = (round_no - 1) * THUMBNAIL_BATCH
+    batch = sorted(ranked[first : first + THUMBNAIL_BATCH])
+    if not batch:
+        return []
+    candidates = [
+        {
+            "id": f"{target.clip_id}-{first + n:02d}",
+            "source": str(target.source),
+            "time_sec": round(time_sec, 3),
+            "bars_crop": bars_crop,
+            "brightness": round(level, 1),
+            "output_format": target.output_format,
+        }
+        for n, (time_sec, level) in enumerate(batch, start=1)
+    ]
+    view = f"{f'{bars_crop},' if bars_crop else ''}scale='min(1920,iw)':-2"
+    images = [folder / f"{c['id']}.jpg" for c in candidates]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(lambda c, image: grab_frame(target.source, c["time_sec"], image, view), candidates, images))
+
+    sheet = folder / f"{target.clip_id}-sheet{round_no}.jpg"
+    columns = 4
+    inputs = [arg for image in images for arg in ("-i", str(image))]
+    pads = "".join(f"[{i}:v]" for i in range(len(images)))
+    res = subprocess.run(
+        [
+            "ffmpeg", "-y", "-hide_banner", *inputs,
+            "-filter_complex",
+            f"{pads}concat=n={len(images)}:v=1,scale=640:-2,tile={columns}x{math.ceil(len(images) / columns)}",
+            "-frames:v", "1", "-q:v", "3", "-update", "1", str(sheet),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg failed making {sheet.name}:\n{res.stderr.strip()}")
+
+    index_path = folder / "candidates.json"
+    index = load_candidates(target.folder) if index_path.is_file() else {}
+    index.update({c["id"]: c for c in candidates})
+    index_path.write_text(json.dumps(list(index.values()), indent=2), encoding="utf-8")
+    print(f"[Thumbnail] Clip {target.clip_id}: saved {len(images)} candidates and {sheet}", file=sys.stderr)
+    return candidates
+
+
+def load_candidates(folder: Path) -> dict[str, dict[str, Any]]:
+    """Read the candidates saved for a video folder, keyed by ID."""
+    index_path = folder / "thumbnails" / "candidates" / "candidates.json"
+    try:
+        return {c["id"]: c for c in json.loads(index_path.read_text(encoding="utf-8"))}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise UsageError(f"No thumbnail candidates in {index_path.parent}. Run --find-thumbnails without --pick first.") from None
+
+
+def finish_thumbnail(folder: Path, candidate: dict[str, Any], focus: float, output_format: str) -> Path:
+    """Save a chosen candidate from its source video: bars removed, cropped around the subject, lightly graded."""
+    source = Path(candidate["source"])
+    if candidate["bars_crop"]:
+        width, height, left, top = (int(v) for v in candidate["bars_crop"].removeprefix("crop=").split(":"))
+    else:
+        dims = get_video_dimensions(source)
+        if dims is None:
+            raise UsageError(f"Cannot read {source}. Has it moved?")
+        (width, height), left, top = dims, 0, 0
+
+    aspect = THUMBNAIL_ASPECTS[output_format] or width / height
+    crop_w = min(width, round(height * aspect)) // 2 * 2
+    crop_h = min(height, round(width / aspect)) // 2 * 2
+    crop_x = round(min(max(focus * width - crop_w / 2, 0), width - crop_w))
+    crop = f"crop={crop_w}:{crop_h}:{left + crop_x}:{top + (height - crop_h) // 2}"
+    if output_format == "original":
+        layout = f"{crop},scale=1920:1080:flags=lanczos,setsar=1"
+    else:
+        layout = build_vertical_filter(output_format, crop)
+    # Lift dark frames only. Bright ones would wash out.
+    level = candidate["brightness"]
+    gamma = 1.15 if level < 40 else 1.08 if level < 70 else 1.0
+    out_path = folder / "thumbnails" / f"{candidate['id']}.jpg"
+    grab_frame(source, candidate["time_sec"], out_path, f"{layout},eq=gamma={gamma}:saturation=1.05,unsharp=5:5:0.4")
+    print(f"[Thumbnail] Saved {out_path}", file=sys.stderr)
+    return out_path
+
+
+def review_thumbnails(
+    client: genai.Client, model_name: str, game_name: str | None, folder: Path, candidates: list[dict[str, Any]]
+) -> list[ThumbnailPick]:
+    """Ask Gemini which candidates work as thumbnails. Returns the good ones, best first."""
+    contents: list[Any] = []
+    for number, candidate in enumerate(candidates, start=1):
+        image = folder / "thumbnails" / "candidates" / f"{candidate['id']}.jpg"
+        contents += [f"Frame {number}:", types.Part.from_bytes(data=image.read_bytes(), mime_type="image/jpeg")]
+    contents.append(THUMBNAIL_PROMPT_TEMPLATE.format(game_name=(game_name or "").strip() or "a video game"))
+    config = types.GenerateContentConfig(response_mime_type="application/json", response_schema=list[ThumbnailPick])
+    response = call_with_retry(
+        lambda: client.models.generate_content(model=model_name, contents=contents, config=config), "[Thumbnail]"
+    )
+    usage = extract_token_usage(response) or {}
+    print(f"[Thumbnail] Gemini tokens used: {usage.get('total_token_count', 'unknown')}", file=sys.stderr)
+    picks = response.parsed
+    if picks is None:
+        try:
+            picks = [ThumbnailPick.model_validate(item) for item in json.loads(response.text or "[]")]
+        except ValueError:
+            picks = []
+    good: dict[int, ThumbnailPick] = {}
+    for pick in sorted(picks, key=lambda p: -p.score):
+        if pick.score >= THUMBNAIL_MIN_SCORE and 1 <= pick.frame <= len(candidates):
+            good.setdefault(pick.frame, pick)
+    return list(good.values())[:THUMBNAIL_KEEP]
+
+
+def pick_thumbnails(folders: set[Path], raw_picks: list[str], output_format: str | None) -> list[Path]:
+    """Finish the candidates named in --pick ("v02-04" or "v02-04@0.4", where 0.4 is the subject's position)."""
+    if len(folders) != 1:
+        raise UsageError("Use --pick with one video folder at a time.")
+    folder = next(iter(folders))
+    index = load_candidates(folder)
+    chosen = []
+    for raw in raw_picks:
+        candidate_id, _, focus_str = raw.strip().partition("@")
+        candidate_id = candidate_id.removesuffix(".jpg")
+        try:
+            focus = float(focus_str) if focus_str else 0.5
+        except ValueError:
+            focus = -1.0
+        if not 0 <= focus <= 1:
+            raise UsageError(f"Invalid pick {raw!r}. The position after @ goes from 0 (left) to 1 (right).")
+        if candidate_id not in index:
+            raise UsageError(f"Unknown candidate {candidate_id!r}. Use an ID from {folder / 'thumbnails' / 'candidates'}.")
+        chosen.append((index[candidate_id], focus))
+    return [finish_thumbnail(folder, c, focus, output_format or c["output_format"]) for c, focus in chosen]
+
+
+def find_thumbnails(args: argparse.Namespace, targets: list[ThumbnailTarget]) -> int:
+    """Shortlist frames for each clip, then let Gemini choose, or stop for the agent or user to choose."""
+    client = None
+    if not args.agent_review:
+        api_key = load_api_key()
+        if api_key:
+            client = make_gemini_client(api_key, args.ai_timeout)
+        else:
+            print("[Thumbnail] No GEMINI_API_KEY, so you choose: open the candidates and use --pick.", file=sys.stderr)
+
+    results = []
+    bars: dict[Path, BlackBars] = {}
+    for target in targets:
+        if target.source not in bars:
+            bars[target.source] = BlackBars(target.source)
+        bars_crop = bars[target.source].crop_for(target.start_sec, target.end_sec)
+        span = target.end_sec - target.start_sec
+        print(f"[Thumbnail] Clip {target.clip_id}: scanning {span:.0f}s of {target.source.name}...", file=sys.stderr)
+        ranked = rank_thumbnail_frames(target, bars_crop)
+        result: dict[str, Any] = {"clip": target.clip_id, "candidates": [], "thumbnails": []}
+        rounds = range(args.round, THUMBNAIL_ROUNDS + 1) if client is not None else [args.round]
+        for round_no in rounds:
+            candidates = save_candidates(target, ranked, round_no, bars_crop)
+            if not candidates:
+                print(f"[Thumbnail] Clip {target.clip_id}: no more frames to try.", file=sys.stderr)
+                break
+            result["candidates"] += [
+                {"id": c["id"], "time": format_ffmpeg_timestamp(c["time_sec"])} for c in candidates
+            ]
+            if client is None:
+                break
+            try:
+                picks = review_thumbnails(client, args.model, args.game, target.folder, candidates)
+            except Exception as exc:
+                if not is_retryable_error(exc) and not is_timeout_error(exc):
+                    raise
+                raise UsageError(
+                    f"Gemini could not review clip {target.clip_id}. Its candidates are saved, so you can choose "
+                    "with --pick, or try again later."
+                ) from exc
+            for pick in picks:
+                candidate = candidates[pick.frame - 1]
+                focus = min(max(pick.focus_x, 0.0), 1.0)
+                path = finish_thumbnail(target.folder, candidate, focus, args.output_format or target.output_format)
+                result["thumbnails"].append({"file": str(path), "score": pick.score, "reason": pick.reason})
+            if picks:
+                break
+        if client is not None and not result["thumbnails"]:
+            print(f"[Thumbnail] Clip {target.clip_id}: no frame was good enough for a thumbnail.", file=sys.stderr)
+        results.append(result)
+    print(json.dumps(results, indent=2))
+    return 0
+
+
 def cut_segments(
     input_video: Path,
     segments: list[PreparedSegment],
@@ -1086,7 +1592,7 @@ def cut_segments(
             ensure_not_source(_output_path(start_index + offset, seg, fmt), [input_video])
     export_dir.mkdir(parents=True, exist_ok=True)
 
-    src_dims = get_video_dimensions(input_video) if use_crop_bars else None
+    bars = BlackBars(input_video) if use_crop_bars and segments else None
 
     if all_vertical:
         mode_label = "all 4 vertical presets" + (" + auto bar crop" if use_crop_bars else "")
@@ -1106,8 +1612,8 @@ def cut_segments(
 
         if is_vertical:
             pre_crop: str | None = None
-            if use_crop_bars:
-                pre_crop = detect_black_bars_crop(input_video, seg.start_sec, seg.end_sec, src_dims=src_dims)
+            if bars is not None:
+                pre_crop = bars.crop_for(seg.start_sec, seg.end_sec)
                 if pre_crop:
                     print(f"[Stage 4/4] Detected black bars for clip {idx:02d}: {pre_crop}", file=sys.stderr)
                 else:
@@ -1432,7 +1938,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         nargs="?",
         default=None,
-        help="Path to the gameplay MP4 file (omit with --merge; optional with --from-report).",
+        help="Path to the gameplay MP4 file (omit with --merge or --thumbnail; optional with --from-report and --find-thumbnails).",
     )
     parser.add_argument(
         "--model",
@@ -1481,6 +1987,48 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Trim and merge 2+ videos into one horizontal 16:9 file. "
             'Syntax: FILE, FILE@START-END, FILE@START-, FILE@-END (e.g. "04.mp4" "05.mp4@00:00-01:22").'
+        ),
+    )
+    parser.add_argument(
+        "--thumbnail",
+        nargs="+",
+        default=None,
+        metavar="FILE@TIME",
+        help=(
+            "Save a full-resolution JPEG of the frame at TIME (within that file) into the video folder's "
+            'thumbnails/, e.g. "horizontal/01.mp4@02:15" or "vertical/01_*.mp4@00:12" for every preset of clip 01.'
+        ),
+    )
+    parser.add_argument(
+        "--find-thumbnails",
+        nargs="+",
+        default=None,
+        metavar="REPORT|FILE[@START-END]",
+        help=(
+            "Find good thumbnail frames. Pass a clips_report_*.json to search every clip in the raw recording, or a "
+            "video with an optional range. Gemini reviews the shortlist if GEMINI_API_KEY is set."
+        ),
+    )
+    parser.add_argument(
+        "--agent-review",
+        action="store_true",
+        help="With --find-thumbnails: do not call Gemini. Save the shortlist for an agent or you to choose with --pick.",
+    )
+    parser.add_argument(
+        "--round",
+        type=int,
+        choices=range(1, THUMBNAIL_ROUNDS + 1),
+        default=1,
+        help="With --find-thumbnails: which batch of 12 candidates to start from (default: 1).",
+    )
+    parser.add_argument(
+        "--pick",
+        nargs="+",
+        default=None,
+        metavar="ID[@POSITION]",
+        help=(
+            "With --find-thumbnails: finish these candidates, e.g. v02-04 or v02-04@0.4. POSITION is where the "
+            "subject is, from 0 (left) to 1 (right), default 0.5. --format changes the shape."
         ),
     )
     parser.add_argument(
@@ -1596,8 +2144,14 @@ def main() -> int:
 def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     is_merge = bool(args.merge)
     is_manual = bool(args.clips)
-    if sum((is_merge, is_manual, args.from_report is not None)) > 1:
-        parser.error("Use only one of --clips, --merge, or --from-report.")
+    is_thumbnail = bool(args.thumbnail)
+    is_finder = bool(args.find_thumbnails)
+    if sum((is_merge, is_manual, is_thumbnail, is_finder, args.from_report is not None)) > 1:
+        parser.error("Use only one of --clips, --merge, --thumbnail, --find-thumbnails, or --from-report.")
+    if not is_finder and (args.agent_review or args.pick or args.round != 1):
+        parser.error("--agent-review, --round, and --pick need --find-thumbnails.")
+    if is_thumbnail and args.input_video is not None:
+        parser.error("Pass the video inside --thumbnail as FILE@TIME, not as input_video.")
     if args.start_index < 1:
         parser.error("--start-index must be >= 1.")
     if args.min_score is not None and not 1 <= args.min_score <= 10:
@@ -1607,12 +2161,36 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             parser.error(f"{flag} must be non-negative.")
     if args.ai_timeout < 1:
         parser.error("--ai-timeout must be at least 1 second.")
-    if args.input_video is None and not is_merge and args.from_report is None:
-        parser.error("input_video is required unless using --merge or --from-report.")
+    if args.input_video is None and not (is_merge or is_thumbnail or is_finder or args.from_report is not None):
+        parser.error("input_video is required unless using --merge, --thumbnail, --find-thumbnails, or --from-report.")
 
     ensure_ffmpeg_installed()
     resolved_output_dir = args.output_dir.expanduser().resolve()
     resolved_out_folder = args.out_folder.expanduser().resolve() if args.out_folder is not None else None
+
+    if is_thumbnail:
+        shots = parse_thumbnail_specs(args.thumbnail)
+        print(json.dumps([{"video": str(clip), "time": format_mmss(time_sec)} for clip, time_sec in shots], indent=2))
+        if args.dry_run:
+            print("[Dry Run] Skipping thumbnails.", file=sys.stderr)
+            return 0
+        save_thumbnails(shots, resolved_output_dir, resolved_out_folder)
+        return 0
+
+    if is_finder:
+        targets = parse_thumbnail_targets(
+            args.find_thumbnails, args.input_video, resolved_output_dir, resolved_out_folder
+        )
+        if args.pick:
+            saved = pick_thumbnails({t.folder for t in targets}, args.pick, args.output_format)
+            print(json.dumps([str(path) for path in saved], indent=2))
+            return 0
+        if args.dry_run:
+            print(json.dumps([{**asdict(t), "source": str(t.source), "folder": str(t.folder)} for t in targets], indent=2))
+            print("[Dry Run] Skipping the thumbnail search.", file=sys.stderr)
+            return 0
+        return find_thumbnails(args, targets)
+
     encoder = select_encoder(force_cpu=args.cpu_encode)
 
     if is_merge:
@@ -1743,16 +2321,11 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             saved=saved_report,
         )
 
-    load_dotenv(dotenv_path=PROJECT_DIR / ".env")
-    load_dotenv()
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = load_api_key()
     if not api_key:
         raise UsageError("GEMINI_API_KEY is not set in .env or environment.")
 
-    client = genai.Client(
-        api_key=api_key,
-        http_options=types.HttpOptions(timeout=round(args.ai_timeout * 1000)),  # Milliseconds.
-    )
+    client = make_gemini_client(api_key, args.ai_timeout)
     proxy_path = PROJECT_DIR / "temp" / f"{slugify(input_video.stem, 32)}_{uuid.uuid4().hex[:8]}_proxy.mp4"
     uploaded_file: Any = None
 

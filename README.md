@@ -20,13 +20,14 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 - **Multi-File Trim & Merge (`--merge`):** Combine 2+ videos (each full or trimmed via `FILE@START-END`, `FILE@START-`, `FILE@-END`) into one seamless horizontal `16:9` MP4 inside `horizontal/`.
 - **Opt-In Vertical Export & Auto Black-Bar Cropping (`--format`, `--all-vertical`, `--crop-bars`):** Generate `1080×1920` H.264/AAC vertical clips for YouTube Shorts & Instagram Reels with optional automatic removal of baked-in letterbox/pillarbox black bars (via FFmpeg `cropdetect`) before applying blur/crop layouts. Exporting all 4 presets decodes the source once and falls back to one export per preset if the GPU can't run them together.
 - **GPU-Accelerated Frame-Exact Cuts (`--accurate`):** Uses `h264_nvenc` on NVIDIA GPUs or `h264_videotoolbox` on macOS (with automatic `libx264` CPU fallback) for fast frame-exact trims, merges, and vertical encodes.
+- **Thumbnails (`--find-thumbnails`):** Shortlists sharp, well-lit frames from the raw recording. Your coding agent or Gemini picks the best, and they are saved without black bars, cropped around the action. Use `--thumbnail` to save one exact frame.
 - **Cross-Agent Workflow Skill (`AGENTS.md` + `.agents/skills/`):** Ships a full reusable skill bundle covering source-file safety guardrails, session-start metadata opt-in checks, `horizontal/` & `vertical/` folder structure, and research-backed YouTube/Instagram title & metadata generation.
 
 ## Prerequisites
 
 - **Python** 3.10+
 - **FFmpeg** and **FFprobe** available on `PATH`
-- **Gemini API key** in `.env` *(only required for AI highlight mode — the **free tier** from [Google AI Studio](https://aistudio.google.com/apikey) works fine! `--clips`, `--merge`, and `--from-report` work completely offline)*
+- **Gemini API key** in `.env` *(only required for AI highlight mode — the **free tier** from [Google AI Studio](https://aistudio.google.com/apikey) works fine! `--clips`, `--merge`, `--thumbnail`, and `--from-report` work completely offline, and `--find-thumbnails` does with `--agent-review`)*
 - *(Optional)* NVIDIA GPU (NVDEC/NVENC) for faster proxies and encodes. Apple Silicon Macs use VideoToolbox encoding automatically
 
 ## Setup
@@ -54,7 +55,7 @@ Create a `.env` file in the project root:
 GEMINI_API_KEY=your_api_key_here
 ```
 
-> **Free tier works fine:** No paid billing plan is required for AI highlight mode—you can grab a free API key from [Google AI Studio](https://aistudio.google.com/apikey). `clipper.py` includes exponential backoff for rate limits and server errors, and deletes uploaded proxies immediately in a `finally` block so you stay well under the Files API storage cap. `--clips`, `--merge`, and `--from-report` require no API key at all.
+> **Free tier works fine:** No paid billing plan is required for AI highlight mode—you can grab a free API key from [Google AI Studio](https://aistudio.google.com/apikey). `clipper.py` includes exponential backoff for rate limits and server errors, and deletes uploaded proxies immediately in a `finally` block so you stay well under the Files API storage cap. `--clips`, `--merge`, `--thumbnail`, and `--from-report` require no API key at all, and `--find-thumbnails` only uses one for its optional Gemini review.
 
 ## Usage
 
@@ -115,7 +116,43 @@ AI auto-clip mode exports all 4 presets below into `vertical/` by default (pass 
 | `9x16-1x1-blur` | Centered `1:1` square crop over blurred background | Balanced framing for cinematic third-person games |
 | `9x16-blur` | Full wide frame over blurred background | Vistas, cutscenes, and wide set-pieces |
 
-Add `--crop-bars` when a game has baked-in black bars (e.g., `2.39:1` cinemascope letterboxing like *Hellblade II*). It samples 7 frames per clip with `cropdetect` (ignoring rare fades and brief subtitles inside the bars) and strips the bars **before** building the foreground crop and blurred background. It is ignored for `--format original`.
+Add `--crop-bars` when a game has baked-in black bars (e.g., `2.39:1` cinemascope letterboxing like *Hellblade II*). It strips the bars **before** building the foreground crop and blurred background. Detection samples 21 points across the whole recording with `cropdetect`, so dark scenes, fades, and brief subtitles don't skew it. Clips that fill the frame, such as full-screen cutscenes, are left uncropped. It is ignored for `--format original`.
+
+### 5. Thumbnails (`--find-thumbnails`)
+
+Optional, and never run unless you ask. After exporting clips, pass the report from the clip folder:
+
+```powershell
+.\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\path\to\output\07 - Boss Fight\clips_report_auto.json"
+```
+
+It scans the raw recording on your computer and shortlists 12 frames per clip in `thumbnails/candidates/`. Who chooses depends on how you run it:
+
+| You are using | Who reviews the frames | How |
+| --- | --- | --- |
+| Claude Code, Antigravity, or another coding agent | The agent, with no Gemini quota used | Ask for thumbnails. The skill adds `--agent-review` and `--pick` for you |
+| The CLI on its own (or commands from a chat app) | Gemini, if `GEMINI_API_KEY` is set | Run the command above. It saves up to 3 per clip and tries up to 3 rounds of new frames |
+| The CLI without a key | You | Open the candidates, then run the command again with `--pick` |
+
+Each Gemini round is one request per clip, at roughly 13,000 tokens for 12 frames. If no frame is good enough, it says so instead of saving a weak one.
+
+To choose frames yourself, name them with `--pick`. The number after `@` is where the action is, from `0` (left) to `1` (right):
+
+```powershell
+.\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\path\to\output\07 - Boss Fight\clips_report_auto.json" --pick v01-02 v02-08@0.45
+```
+
+Horizontal clips get a 1920x1080 image and vertical clips a 1080x1920 cover. For a merged video, pass the merged file instead of a report. To search one moment, pass `"FILE@07:46-07:48"`.
+
+#### One exact frame (`--thumbnail`)
+
+Save the frame at a given time in a clip, exactly as it is. Use `*` to save the same moment for every vertical preset:
+
+```powershell
+.\.venv\Scripts\python.exe clipper.py --thumbnail "C:\path\to\output\02 - Fight\horizontal\01.mp4@02:15" "C:\path\to\output\07 - Boss Fight\vertical\01_*.mp4@00:12"
+```
+
+Images are saved as `thumbnails/01.jpg` and `thumbnails/01_<preset>.jpg` in each video folder. Running it again for the same clip replaces its image. For a video outside `horizontal/` or `vertical/`, such as a raw recording, they go to `<output-dir>/<video name>/thumbnails/` or `--out-folder`.
 
 ### Output Structure & Agent Skill
 
@@ -123,7 +160,7 @@ See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gamep
 
 - Source-file protection guardrails (never renames/modifies/deletes raw recordings)
 - Session-start opt-in prompt for auto title & metadata generation
-- Structured `horizontal/` & `vertical/` folders with sequential filenames (`01.mp4`, `01_<preset>.mp4`) and one `metadata.txt` per video subfolder
+- Structured `horizontal/` & `vertical/` folders with sequential filenames (`01.mp4`, `01_<preset>.mp4`) one `metadata.md` per video subfolder, and saved `thumbnails/`
 - One report per mode (`clips_report_auto.json`, `clips_report_manual.json`, `clips_report_merge.json`)
 - Research-backed [YouTube SEO](.agents/skills/gameplay-clipper-workflow/references/youtube-seo.md) & [Instagram Reels](.agents/skills/gameplay-clipper-workflow/references/instagram-reels.md) guides
 - Full real-world [18-video *Senua's Saga: Hellblade II* example](.agents/skills/gameplay-clipper-workflow/references/hellblade-2-example.md)
@@ -139,6 +176,11 @@ See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gamep
 | `--from-report` | `None` | Re-export AI clips from a saved `clips_report_auto.json` without calling Gemini |
 | `--clips` | `None` | Manual ranges (`START-END`, `START-` to the end, or `START-END=TITLE`) to cut directly without Gemini |
 | `--merge` | `None` | Trim & concatenate 2+ videos (`FILE`, `FILE@START-END`, `FILE@START-`, `FILE@-END`) |
+| `--thumbnail` | `None` | Save the frame at `FILE@TIME` as a JPEG in `thumbnails/` (`*` in the file name matches several clips) |
+| `--find-thumbnails` | `None` | Shortlist thumbnail frames for a `clips_report_*.json`, `FILE`, or `FILE@START-END`, then review them with Gemini if a key is set |
+| `--agent-review` | `False` | With `--find-thumbnails`: never call Gemini; stop after the shortlist so an agent or you can choose |
+| `--round` | `1` | With `--find-thumbnails`: which batch of 12 candidates to start from (`1`–`3`) |
+| `--pick` | `None` | With `--find-thumbnails`: finish the named candidates (`v02-08` or `v02-08@0.45`); `--format` changes the shape |
 | `--output-name` | `None` | Explicit output filename for `--merge` (a plain filename, not a path) |
 | `--pad` | `2` (AI) / `0` (manual) | Seconds of buffer added before start and after end |
 | `--merge-gap` | `3` (AI) / disabled (manual) | Merge overlapping or nearby clips within `N` seconds (measured before padding) |

@@ -11,7 +11,7 @@ This is a thin, cross-platform bridge so Claude Code discovers the repository's 
 
 - **Primary skill:** [`../../../.agents/skills/gameplay-clipper-workflow/SKILL.md`](../../../.agents/skills/gameplay-clipper-workflow/SKILL.md)
 - **Session playbook:** [`../../../.agents/skills/gameplay-clipper-workflow/references/session-workflow.md`](../../../.agents/skills/gameplay-clipper-workflow/references/session-workflow.md)
-- **Output structure & `metadata.txt` templates:** [`../../../.agents/skills/gameplay-clipper-workflow/references/output-structure.md`](../../../.agents/skills/gameplay-clipper-workflow/references/output-structure.md)
+- **Output structure & `metadata.md` templates:** [`../../../.agents/skills/gameplay-clipper-workflow/references/output-structure.md`](../../../.agents/skills/gameplay-clipper-workflow/references/output-structure.md)
 - **YouTube SEO guide:** [`../../../.agents/skills/gameplay-clipper-workflow/references/youtube-seo.md`](../../../.agents/skills/gameplay-clipper-workflow/references/youtube-seo.md)
 - **Instagram Reels guide:** [`../../../.agents/skills/gameplay-clipper-workflow/references/instagram-reels.md`](../../../.agents/skills/gameplay-clipper-workflow/references/instagram-reels.md)
 - **Real-world *Hellblade II* example & metrics:** [`../../../.agents/skills/gameplay-clipper-workflow/references/hellblade-2-example.md`](../../../.agents/skills/gameplay-clipper-workflow/references/hellblade-2-example.md)
