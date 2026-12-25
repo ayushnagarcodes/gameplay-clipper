@@ -6,7 +6,7 @@ Step-by-step procedure for running a complete clipping session using `clipper.py
 
 At the start of a new clipping session, always ask/confirm:
 
-1. **Title & metadata opt-in:** Do you want auto title & metadata generation (`metadata.txt` per video subfolder) with structured `horizontal/` and `vertical/` folders?
+1. **Title & metadata opt-in:** Do you want auto title & metadata generation (`metadata.md` per video subfolder) with structured `horizontal/` and `vertical/` folders?
 2. **Source & output paths:** Confirm the raw footage folder (read-only) and target output root (e.g., `C:\Users\ayush\Videos\gameplay-clipper\<Game Name>`).
 3. **Black bars check (only if any `auto` / vertical clip is requested):** Note whether the game has baked-in letterbox/pillarbox bars (if unsure, run a quick `cropdetect` check on one clip).
 
@@ -27,7 +27,7 @@ At the start of a new clipping session, always ask/confirm:
 
 ## Stage 3: Game & SEO Research
 
-Before creating renamed output folders or writing `metadata.txt`:
+Before creating renamed output folders or writing `metadata.md`:
 
 1. Search the web for the game's official **chapter/mission list**, **boss names**, **key characters**, and **locations** (e.g., IGN wikis/walkthroughs, official wikis).
 2. Verify canonical spellings vs common search variants (e.g., `Sjávarrisi` vs `Sjavarrisi` / `Sjavarissi`, `Draugr` vs `Draugars`).
@@ -125,10 +125,33 @@ Pass `--cpu-encode` to skip the GPU encoder and encode directly with `libx264`.
 
 Settings not passed are reused from the report. If fewer clips are exported than before, the higher-numbered files from the earlier export stay in `vertical/`. The CLI lists them; confirm with the user before deleting any.
 
+### H. Save Thumbnails (`--thumbnail`)
+
+Times are positions **inside the exported clip**, not in the raw recording. Use one moment per clip; `01_*.mp4` saves it for all 4 presets.
+
+```powershell
+.\.venv\Scripts\python.exe clipper.py `
+  --thumbnail "C:\output\...\02 - Researched Title\horizontal\01.mp4@02:15" `
+    "C:\output\...\07 - Researched Title\vertical\01_*.mp4@00:12"
+```
+
+If you have not seen the footage, find the moment with a contact sheet first. This one has a tile every 3 seconds, 10 per row, so row 2, tile 4 is `00:39`. Keep `round=up:start_time=0`, otherwise the tiles do not match their times.
+
+```powershell
+ffmpeg -y -i "C:\output\...\vertical\01_9x16-1x1-blur.mp4" -vf "fps=1/3:round=up:start_time=0,scale=230:-2,tile=10x3" -frames:v 1 -update 1 "<scratch folder>\sheet.png"
+```
+
+Save the sheet outside the video folder and delete it afterwards.
+
+Images go into each video folder's `thumbnails/`. After an AI run, subtract the clip's `start_sec` in `clips_report_auto.json` from a source time to get the clip time.
+
+**Open every saved image before recommending it.** Fast combat frames are often motion-blurred, so if the frame is blurred, dark, or not the scene you described, shift the time by 0.2-1s (`00:12.5` works) and run it again. The new image replaces the old one.
+
 ## Stage 6: Verification & Metadata Delivery
 
 1. Verify every expected file exists inside `horizontal/` and/or `vertical/` using `ffprobe` (resolution, codec, duration, audio stream).
 2. Confirm no leftover intermediate 16:9 AI highlight files exist in `auto` folders.
 3. Confirm `temp/` is empty (all proxies and temporary merge parts deleted).
-4. Write `metadata.txt` inside **each** video subfolder using the templates in [`output-structure.md`](output-structure.md).
-5. Present a concise summary table with folder links, clip counts, durations, and any notes (e.g., detected crop rectangle, skipped clips if score < `--min-score`, malformed clips skipped with a warning, Gemini `token_usage` from `clips_report_auto.json`).
+4. Save one thumbnail moment per clip (template H) and check each image.
+5. Write `metadata.md` inside **each** video subfolder using the templates in [`output-structure.md`](output-structure.md).
+6. Present a concise summary table with folder links, clip counts, durations, and any notes (e.g., detected crop rectangle, skipped clips if score < `--min-score`, malformed clips skipped with a warning, Gemini `token_usage` from `clips_report_auto.json`).

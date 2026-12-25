@@ -2,7 +2,7 @@
 
 Demonstrates how `gameplay-clipper` handles a full game playthrough using mixed `auto` (vertical-only), manual range cuts, full copies, multi-file merges, and hybrid (`full` + `auto`) instructions—without ever touching raw source files.
 
-> **Recorded with an earlier version of `clipper.py`.** The figures below are kept as measured. Since then: the proxy is `1 fps` instead of `2 fps`, all 4 presets are exported in one pass, reports are saved per mode (`clips_report_auto.json`, ...), Gemini token counts are logged, and `--max-clip-len` (default `60`) stops neighbouring highlights from chaining. Folder `07`'s single `02:35` clip would now be 3 clips of `44`–`59s`.
+> **Recorded with an earlier version of `clipper.py`.** The figures below are kept as measured. Since then: the proxy is `1 fps` instead of `2 fps`, all 4 presets are exported in one pass, reports are saved per mode (`clips_report_auto.json`, ...), Gemini token counts are logged, metadata is written as `metadata.md` with saved thumbnails, and `--max-clip-len` (default `60`) stops neighbouring highlights from chaining. Folder `07`'s single `02:35` clip would now be 3 clips of `44`–`59s`.
 
 ## Game Quirks Discovered
 

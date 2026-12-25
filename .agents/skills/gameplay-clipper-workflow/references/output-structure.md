@@ -1,6 +1,6 @@
 # Output Structure & Naming Specification
 
-Defines the exact folder hierarchy, filename conventions, intermediate cleanup rules, and `metadata.txt` templates for `gameplay-clipper`.
+Defines the exact folder hierarchy, filename conventions, intermediate cleanup rules, and `metadata.md` templates for `gameplay-clipper`.
 
 ## 1. Folder Hierarchy
 
@@ -16,17 +16,20 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
     │   │   ├── 02_9x16-crop.mp4
     │   │   └── ...
     │   ├── clips_report_auto.json
-    │   └── metadata.txt                      # Vertical metadata (YouTube Shorts + Instagram Reels)
+    │   ├── thumbnails\                       # One .jpg per exported clip file
+    │   └── metadata.md                       # Vertical metadata (YouTube Shorts + Instagram Reels)
     ├── 02 - <Researched Title>\              # manual horizontal video
     │   ├── horizontal\
     │   │   └── 01.mp4
     │   ├── clips_report_manual.json
-    │   └── metadata.txt                      # YouTube long-form metadata only
+    │   ├── thumbnails\                       # One .jpg per exported clip file
+    │   └── metadata.md                       # YouTube long-form metadata only
     ├── 04-05 - <Researched Title>\           # merged horizontal video
     │   ├── horizontal\
     │   │   └── 01.mp4
     │   ├── clips_report_merge.json
-    │   └── metadata.txt                      # YouTube long-form metadata only
+    │   ├── thumbnails\                       # One .jpg per exported clip file
+    │   └── metadata.md                       # YouTube long-form metadata only
     └── 11 - <Researched Title>\              # hybrid (full horizontal + auto vertical)
         ├── horizontal\
         │   └── 01.mp4
@@ -37,7 +40,8 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
         │   ├── 01_9x16-blur.mp4
         │   └── ...
         ├── clips_report_auto.json + clips_report_manual.json
-        └── metadata.txt                      # Both Horizontal (YT) + Vertical (YT Shorts & IG Reels)
+        ├── thumbnails\                       # 01.jpg + 01_<preset>.jpg
+        └── metadata.md                       # Both Horizontal (YT) + Vertical (YT Shorts & IG Reels)
 ```
 
 ## 2. Rules
@@ -46,96 +50,138 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
 - **Sequential clip filenames:**
   - Inside `horizontal/`: `01.mp4`, `02.mp4`, ... (no slug, no score tag).
   - Inside `vertical/`: `01_<preset>.mp4`, `02_<preset>.mp4`, ... where `<preset>` is `9x16-crop`, `9x16-4x5-blur`, `9x16-1x1-blur`, or `9x16-blur`.
-- **Single `metadata.txt` per video subfolder:** All clip metadata for that video folder lives in one file: `<video-folder>/metadata.txt`.
+- **Single `metadata.md` per video subfolder:** All clip metadata for that video folder lives in one file: `<video-folder>/metadata.md`.
+- **Thumbnails:** `thumbnails/01.jpg` for `horizontal/01.mp4`, and `thumbnails/01_<preset>.jpg` for each vertical preset. Create them with `--thumbnail`, one moment per clip, and embed them in `metadata.md`.
+- **Older folders** may still have a `metadata.txt`. Leave it as is unless the user asks to convert it.
 - **One report per mode:** `clips_report_auto.json`, `clips_report_manual.json`, or `clips_report_merge.json`, so hybrid folders keep both. Keep `clips_report_auto.json`: `--from-report` needs it. Older folders may still have a single `clips_report.json`, which `--from-report` also accepts if it came from an AI run.
 - **No 16:9 AI highlight leftovers:** In `auto` / `ai clip` mode, export only the `vertical/` folder. Delete any intermediate 16:9 AI highlight files (never raw source files).
 - **Merged folder naming:** Use the source index range, e.g., `04-05 - <Researched Title>`, `12-14 - <Researched Title>`, `16-18 - <Researched Title>`.
 - **Platform-neutral vertical naming:** Call vertical assets **vertical clips** (used for both YouTube Shorts and Instagram Reels), not platform-specific names like "Instagram clips".
-- **Skip unused sections in `metadata.txt`:** If a folder has no vertical clips, do **not** include Shorts/Reels instructions in its `metadata.txt`.
+- **Skip unused sections in `metadata.md`:** If a folder has no vertical clips, do **not** include Shorts/Reels instructions in its `metadata.md`.
 
 ## 3. Windows Folder Name Safety
 
-Avoid characters illegal on Windows paths (`<`, `>`, `:`, `"`, `/`, `\`, `|`, `?`, `*`). Replace `:` or `|` with `-` in folder names (while keeping `|` or `:` inside `metadata.txt` titles!).
+Avoid characters illegal on Windows paths (`<`, `>`, `:`, `"`, `/`, `\`, `|`, `?`, `*`). Replace `:` or `|` with `-` in folder names (while keeping `|` or `:` inside `metadata.md` titles!).
 
-## 4. `metadata.txt` Templates
+## 4. `metadata.md` Templates
+
+Write real Markdown so the file previews cleanly. Two rules:
+
+- Put every field the user pastes somewhere (titles, descriptions, captions, tags, hashtags) in its own `text` code block. It stays exactly as typed and gets a copy button in most viewers.
+- Embed the saved thumbnails with relative paths (`thumbnails/01.jpg`), so the preview still works if the folder is moved.
 
 ### Template A: Horizontal Only (YouTube Long-Form)
 
+````markdown
+# <Researched Title>
+
+- **Source:** <original source filename(s) & trim/merge spec>
+- **Chapter / arc:** <Chapter # and official name>
+- **Format:** Horizontal 16:9 (YouTube)
+
+## Clip 01
+
+`horizontal/01.mp4` · <MM:SS>
+
+![Clip 01 thumbnail](thumbnails/01.jpg)
+
+**Thumbnail:** `thumbnails/01.jpg`, frame at <MM:SS> in the clip: <what the frame shows>
+
+### Title
+
 ```text
-================================================================================
-SOURCE: <original source filename(s) & trim/merge spec>
-CHAPTER / ARC: <Chapter # and official name>
-FORMAT: Horizontal 16:9 (YouTube)
-================================================================================
-
-CLIP 01  |  horizontal/01.mp4  |  Duration: <MM:SS>
---------------------------------------------------------------------------------
-Title (shared across platforms, <= 60 chars):
 <Action/Event Hook> | <Short Game Name>
+```
 
-YouTube Description:
+### YouTube description
+
+```text
 <First 100-150 chars: full official game name + exact chapter/scene/boss context.>
 <1-2 concise sentences summarizing what happens in the video (no fluff, no spoilers unless inherent).>
 
 <3-5 focused hashtags>
-
-YouTube Tags (paste into Tags field):
-<Full Official Game Name>, <Short Name>, <Alt Spelling>, <Chapter Name>, <Boss/Character>, <Event Keywords>
-
-YouTube Studio Notes:
-- Category: Gaming
-- Game Title: <Exact official game title>
-- Made for Kids: No (verify rating/violence context)
-- Thumbnail frame idea: <Suggested timestamp / visual moment>
-- Suggested playlist: <Game Name - Full Gameplay / Boss Fights>
 ```
+
+### YouTube tags
+
+```text
+<Full Official Game Name>, <Short Name>, <Alt Spelling>, <Chapter Name>, <Boss/Character>, <Event Keywords>
+```
+
+### YouTube Studio
+
+- **Category:** Gaming
+- **Game title:** <Exact official game title>
+- **Made for kids:** No (verify rating/violence context)
+- **Suggested playlist:** <Game Name - Full Gameplay / Boss Fights>
+````
 
 ### Template B: Vertical Only (YouTube Shorts + Instagram Reels)
 
+````markdown
+# <Researched Title>
+
+- **Source:** <original source filename>
+- **Chapter / arc:** <Chapter # and official name>
+- **Format:** Vertical 9:16 (1080x1920), 4 presets per clip in `vertical/`
+
+> Pick your preferred preset (start with `9x16-1x1-blur` or `9x16-4x5-blur`) and delete the unused variants if desired.
+
+## Clip 01
+
+`vertical/01_*.mp4` · Source window <MM:SS> to <MM:SS> · Hype <score>/10
+
+| 9x16-crop | 9x16-4x5-blur | 9x16-1x1-blur | 9x16-blur |
+| --- | --- | --- | --- |
+| ![crop](thumbnails/01_9x16-crop.jpg) | ![4x5](thumbnails/01_9x16-4x5-blur.jpg) | ![1x1](thumbnails/01_9x16-1x1-blur.jpg) | ![blur](thumbnails/01_9x16-blur.jpg) |
+
+**Cover:** `thumbnails/01_<preset>.jpg`, frame at <MM:SS> in the clip: <what the frame shows>
+
+**Why this moment works (first 3s):** <Brief cue on the action/visual/audio peak>
+
+### Title
+
+Same title for YouTube Shorts and Instagram Reels, <= 60 characters.
+
 ```text
-================================================================================
-SOURCE: <original source filename>
-CHAPTER / ARC: <Chapter # and official name>
-FORMAT: Vertical 9:16 (1080x1920) — 4 presets per clip in vertical/
-NOTE: Pick your preferred preset (recommended starting check: 9x16-1x1-blur or 9x16-4x5-blur) and delete unused variants if desired.
-================================================================================
-
-CLIP 01  |  vertical/01_*.mp4  |  Source window: <MM:SS -> MM:SS>  |  Hype: <score>/10
---------------------------------------------------------------------------------
-Title (same title for YouTube Shorts & Instagram Reels, <= 60 chars):
 <Punchy Action Hook> | <Short Game Name>
+```
 
-Why this moment works (first-3s hook note):
-<Brief cue on the action/visual/audio peak>
+### YouTube Shorts
 
---- YOUTUBE SHORTS ---
 Description:
+
+```text
 <1-2 concise lines including full official game name + moment context.>
 #Shorts #<GameTag> #<EventTag> #<GenreTag>
+```
 
 Tags:
+
+```text
 <Comma-separated keywords & alternate spellings>
+```
 
-Studio Notes:
-- Category: Gaming | Game Title: <Exact official game title>
-- Cover frame: <Suggested moment>
-- Note: Keep aspect ratio 9:16 (duration <= 3:00; 15-45s performs best).
+- **Category:** Gaming
+- **Game title:** <Exact official game title>
+- **Length:** <= 3:00 (15-45s performs best)
 
---- INSTAGRAM REELS ---
-Caption (2-4 concise sentences, 50-100 words max, SEO keywords integrated naturally):
+### Instagram Reels
+
+Caption, 2-4 concise sentences, 50-100 words max, with at most 5 hashtags:
+
+```text
 <Hook line matching the clip title.>
 <1-2 sentences describing the moment with full game name & key search terms.>
-<Light engagement prompt (save/share/rate) — optional.>
+<Light engagement prompt (save/share/rate), optional.>
 
-Hashtags (MAX 5 — strict rule):
 #<broad> #<game> #<community/clips> #<character/event> #<platform-or-genre>
-
-Reels Notes:
-- Cover image: Pick a crisp high-contrast frame in the center 1:1/4:5 safe zone (keep clear of bottom 25% & right 15% UI).
-- Audio: Keep original game audio loud and clean (no mic commentary).
-- Posting tip: Peak gaming engagement tends to cluster late afternoon to evening (4-7 PM EST / 9 PM-12 AM UTC).
 ```
+
+- **Audio:** Keep original game audio loud and clean (no mic commentary).
+- **Posting tip:** Gaming engagement tends to cluster late afternoon to evening (4-7 PM EST / 9 PM-12 AM UTC).
+````
 
 ### Template C: Hybrid Folder (Both Horizontal + Vertical)
 
-Include the **Horizontal (`horizontal/01.mp4`)** block using Template A first, followed by a divider and each **Vertical (`vertical/01_*.mp4`, ...)** block using Template B.
+Use one `# <Researched Title>` heading, then a `## Horizontal` section with the Template A clip blocks and a `## Vertical` section with the Template B clip blocks (clip headings become `###`, field headings `####`).
