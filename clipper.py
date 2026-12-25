@@ -1381,7 +1381,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         nargs="?",
         default=None,
-        help="Path to the gameplay MP4 file (omitted when using --merge).",
+        help="Path to the gameplay MP4 file (omit with --merge; optional with --from-report).",
     )
     parser.add_argument(
         "--model",
@@ -1429,7 +1429,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output-name",
         default=None,
-        help="Optional explicit filename for --merge output (e.g. 01 or boss-fight.mp4).",
+        help="Optional plain filename, not a path, for --merge output (e.g. 01 or boss-fight.mp4).",
     )
     parser.add_argument(
         "--pad",

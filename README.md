@@ -5,19 +5,20 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 ## Why it's fast (and different from typical clippers)
 
 1. **Lossless stream copy instead of re-encoding (`-c copy`):** Most video editors and Python wrappers (like MoviePy) decode and re-encode every frame when exporting clips. `clipper.py` puts `-ss` and `-to` before `-i` with `-c copy`, so FFmpeg jumps directly to the timestamps and copies the compressed packets verbatim—exporting clips in ~1 second with zero quality loss.
-2. **Tiny GPU-decoded proxy for AI analysis (`-hwaccel cuda` → `480p`, `2 fps`):** Instead of uploading multi-gigabyte raw recordings straight to an AI model, Stage 1 decodes on the GPU (`-hwaccel cuda`, with automatic CPU fallback) and compresses the video down to a lightweight `480p`, `2 fps`, mono `64k` AAC proxy just for Gemini to scan, while still cutting the final clips from your original full-resolution file.
+2. **Tiny GPU-decoded proxy for AI analysis (`-hwaccel cuda` → `480p`, `1 fps`):** Instead of uploading multi-gigabyte raw recordings straight to an AI model, Stage 1 decodes on the GPU (`-hwaccel cuda`, with automatic CPU fallback) and compresses the video down to a lightweight `480p`, `1 fps` (Gemini's default sampling rate), mono `64k` AAC proxy just for Gemini to scan, while still cutting the final clips from your original full-resolution file.
 3. **Zero-AI bypass in manual mode (`--clips`):** When you already know the timestamps (`A1–A2`, `B1–B2`), `--clips` skips proxy generation, upload, and Gemini inference completely—going straight to `-c copy`. *(Use `--accurate` only when you need frame-exact re-encoding.)*
 
 ## Features
 
 - **4-Stage AI Highlight Pipeline (vertical-only by default):**
-  1. **Fast Proxy (`temp/`):** Transcodes a lightweight 480p, 2 fps H.264 + 64k mono AAC proxy using CUDA hardware decoding (`-hwaccel cuda`) with automatic CPU fallback.
+  1. **Fast Proxy (`temp/`):** Transcodes a lightweight 480p, 1 fps H.264 + 64k mono AAC proxy using CUDA hardware decoding (`-hwaccel cuda`) with automatic CPU fallback.
   2. **Upload & Poll:** Uploads the proxy to the Gemini Files API and polls until `ACTIVE`.
-  3. **Structured Analysis:** Analyzes visual HUD/combat peaks and in-game audio cues with Pydantic-validated JSON output and exponential backoff on HTTP 429 rate limits.
-  4. **Vertical Export & Cleanup:** Filters by `--min-score`, pads timestamps, merges nearby/overlapping segments within 3s, exports **all 4 vertical `1080×1920` presets** directly into `vertical/` (no intermediate 16:9 AI highlight files kept), writes `clips_report.json`, and deletes both local proxies and remote Gemini files in a `finally` block.
+  3. **Structured Analysis:** Analyzes visual HUD/combat peaks and in-game audio cues with Pydantic-validated JSON output and exponential backoff on HTTP 429 rate limits and transient 5xx errors. Malformed clips are skipped with a warning.
+  4. **Vertical Export & Cleanup:** Filters by `--min-score`, merges nearby/overlapping segments within 3s (never into a clip longer than `--max-clip-len`), pads timestamps, exports **all 4 vertical `1080×1920` presets** directly into `vertical/` (no intermediate 16:9 AI highlight files kept), writes `clips_report_auto.json` (with Gemini token counts), and deletes both local proxies and remote Gemini files in a `finally` block.
 - **Manual Time-Range Clipping (`--clips`):** Cut user-specified `A1-A2`, `B1-B2` timestamps directly with FFmpeg into `horizontal/`—skipping proxy generation, Gemini uploads, and API calls completely.
+- **Re-Export Without Gemini (`--from-report`):** Change the score threshold, padding, clip length, or format of a previous AI run from its saved report, with no upload and no tokens.
 - **Multi-File Trim & Merge (`--merge`):** Combine 2+ videos (each full or trimmed via `FILE@START-END`, `FILE@START-`, `FILE@-END`) into one seamless horizontal `16:9` MP4 inside `horizontal/`.
-- **Opt-In Vertical Export & Auto Black-Bar Cropping (`--format`, `--all-vertical`, `--crop-bars`):** Generate `1080×1920` H.264/AAC vertical clips for YouTube Shorts & Instagram Reels with optional automatic removal of baked-in letterbox/pillarbox black bars (via FFmpeg `cropdetect`) before applying blur/crop layouts.
+- **Opt-In Vertical Export & Auto Black-Bar Cropping (`--format`, `--all-vertical`, `--crop-bars`):** Generate `1080×1920` H.264/AAC vertical clips for YouTube Shorts & Instagram Reels with optional automatic removal of baked-in letterbox/pillarbox black bars (via FFmpeg `cropdetect`) before applying blur/crop layouts. Exporting all 4 presets decodes the source once and falls back to one export per preset if the GPU can't run them together.
 - **GPU-Accelerated Frame-Exact Cuts (`--accurate`):** Uses `h264_nvenc` (with automatic `libx264` CPU fallback) for fast frame-exact trims, merges, and vertical encodes.
 - **Cross-Agent Workflow Skill (`AGENTS.md` + `.agents/skills/`):** Ships a full reusable skill bundle covering source-file safety guardrails, session-start metadata opt-in checks, `horizontal/` & `vertical/` folder structure, and research-backed YouTube/Instagram title & metadata generation.
 
@@ -25,8 +26,8 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 
 - **Python** 3.10+
 - **FFmpeg** and **FFprobe** available on `PATH`
-- **Gemini API key** in `.env` *(only required for AI highlight mode — the **free tier** from [Google AI Studio](https://aistudio.google.com/apikey) works fine! `--clips` and `--merge` work completely offline)*
-- *(Optional)* NVIDIA GPU with NVDEC support for faster proxy creation
+- **Gemini API key** in `.env` *(only required for AI highlight mode — the **free tier** from [Google AI Studio](https://aistudio.google.com/apikey) works fine! `--clips`, `--merge`, and `--from-report` work completely offline)*
+- *(Optional)* NVIDIA GPU (NVDEC/NVENC) for faster proxies and encodes
 
 ## Setup
 
@@ -42,7 +43,7 @@ Create a `.env` file in the project root:
 GEMINI_API_KEY=your_api_key_here
 ```
 
-> **Free tier works fine:** No paid billing plan is required for AI highlight mode—you can grab a free API key from [Google AI Studio](https://aistudio.google.com/apikey). `clipper.py` includes exponential backoff for HTTP 429 rate limits and deletes uploaded proxies immediately in a `finally` block so you stay well under the Files API storage cap. Manual `--clips` and `--merge` modes require no API key at all.
+> **Free tier works fine:** No paid billing plan is required for AI highlight mode—you can grab a free API key from [Google AI Studio](https://aistudio.google.com/apikey). `clipper.py` includes exponential backoff for rate limits and server errors, and deletes uploaded proxies immediately in a `finally` block so you stay well under the Files API storage cap. `--clips`, `--merge`, and `--from-report` require no API key at all.
 
 ## Usage
 
@@ -51,10 +52,18 @@ GEMINI_API_KEY=your_api_key_here
 Preview detected highlights without cutting video files (`--dry-run`):
 
 ```powershell
-.\.venv\Scripts\python.exe clipper.py "C:\path\to\replay.mp4" --game "Senua's Saga: Hellblade II" --dry-run
+.\.venv\Scripts\python.exe clipper.py "C:\path\to\replay.mp4" --game "Senua's Saga: Hellblade II" --crop-bars --sequential --out-folder "C:\path\to\output\07 - Boss Fight" --dry-run
 ```
 
-Export all 4 vertical presets into `<out-folder>/vertical/` (removing cinemascope black bars automatically, leaving zero 16:9 AI highlight files behind):
+The analysis is saved to `clips_report_auto.json` before anything is cut, even with `--dry-run`. Export from it, or re-export with different settings, without calling Gemini again:
+
+```powershell
+.\.venv\Scripts\python.exe clipper.py --from-report "C:\path\to\output\07 - Boss Fight\clips_report_auto.json" --min-score 8 --max-clip-len 45
+```
+
+Settings you don't pass (`--min-score`, `--pad`, `--merge-gap`, `--max-clip-len`, `--format`, `--crop-bars`, `--sequential`) are taken from the report. Pass the video path as well if the recording has moved. Files from an earlier export are never deleted; leftovers are listed.
+
+Or detect and export in one go: all 4 vertical presets into `<out-folder>/vertical/` (removing cinemascope black bars automatically, leaving zero 16:9 AI highlight files behind):
 
 ```powershell
 .\.venv\Scripts\python.exe clipper.py "C:\path\to\replay.mp4" --game "Senua's Saga: Hellblade II" --crop-bars --sequential --out-folder "C:\path\to\output\07 - Boss Fight"
@@ -62,7 +71,7 @@ Export all 4 vertical presets into `<out-folder>/vertical/` (removing cinemascop
 
 ### 2. Manual Time-Range Clipping (Horizontal 16:9)
 
-Cut exact user-specified intervals (`START-END` or `START-END=TITLE`, space- or comma-separated) without calling Gemini:
+Cut exact user-specified intervals (`START-END`, `START-` to the end, or `START-END=TITLE`, space- or comma-separated) without calling Gemini:
 
 ```powershell
 .\.venv\Scripts\python.exe clipper.py "C:\path\to\replay.mp4" --clips "00:00-08:15" --accurate --sequential --out-folder "C:\path\to\output\02 - Fight"
@@ -80,6 +89,8 @@ Trim and concatenate 2+ recordings into one horizontal `16:9` file (`FILE`, `FIL
   --accurate --sequential `
   --out-folder "C:\path\to\output\12-14 - Freeing Sjavarrisi"
 ```
+
+Parts with different resolutions are fitted to the first part's size, which requires `--accurate`. No output is ever allowed to overwrite an input video.
 
 ### 4. Vertical Presets & Auto Black-Bar Cropping
 
@@ -102,6 +113,7 @@ See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gamep
 - Source-file protection guardrails (never renames/modifies/deletes raw recordings)
 - Session-start opt-in prompt for auto title & metadata generation
 - Structured `horizontal/` & `vertical/` folders with sequential filenames (`01.mp4`, `01_<preset>.mp4`) and one `metadata.txt` per video subfolder
+- One report per mode (`clips_report_auto.json`, `clips_report_manual.json`, `clips_report_merge.json`)
 - Research-backed [YouTube SEO](.agents/skills/gameplay-clipper-workflow/references/youtube-seo.md) & [Instagram Reels](.agents/skills/gameplay-clipper-workflow/references/instagram-reels.md) guides
 - Full real-world [18-video *Senua's Saga: Hellblade II* example](.agents/skills/gameplay-clipper-workflow/references/hellblade-2-example.md)
 
@@ -112,22 +124,32 @@ See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gamep
 | `--model` | `gemini-3.8-flash` | Gemini model ID (`gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-3.5-flash-lite`) |
 | `--game` | `None` | Game title passed into the analysis prompt for context |
 | `--min-score` | `7` | Minimum hype score (`1`–`10`) required to export in AI mode |
-| `--clips` | `None` | Manual ranges (`START-END` or `START-END=TITLE`) to cut directly without Gemini |
+| `--from-report` | `None` | Re-export AI clips from a saved `clips_report_auto.json` without calling Gemini |
+| `--clips` | `None` | Manual ranges (`START-END`, `START-` to the end, or `START-END=TITLE`) to cut directly without Gemini |
 | `--merge` | `None` | Trim & concatenate 2+ videos (`FILE`, `FILE@START-END`, `FILE@START-`, `FILE@-END`) |
-| `--output-name` | `None` | Explicit output filename for `--merge` |
+| `--output-name` | `None` | Explicit output filename for `--merge` (a plain filename, not a path) |
 | `--pad` | `2` (AI) / `0` (manual) | Seconds of buffer added before start and after end |
-| `--merge-gap` | `3` (AI) / disabled (manual) | Merge overlapping or nearby clips within `N` seconds |
+| `--merge-gap` | `3` (AI) / disabled (manual) | Merge overlapping or nearby clips within `N` seconds (measured before padding) |
+| `--max-clip-len` | `60` (AI) / no limit (manual) | Don't merge neighbours into a clip longer than `N` seconds, padding included (`0` = no limit). A single longer clip is kept whole, and neighbours kept apart can share a few seconds of padding |
 | `--accurate` | `False` | Frame-exact re-encode (`h264_nvenc` w/ `libx264` CPU fallback + AAC) |
 | `--cpu-encode` | `False` | Force `libx264` CPU encoding instead of `h264_nvenc` |
 | `--format` | `all-vertical` (AI) / `original` (manual/merge) | Single aspect-ratio preset (`original`, `9x16-crop`, `9x16-blur`, `9x16-4x5-blur`, `9x16-1x1-blur`) |
 | `--all-vertical` | `False` (auto-on in AI mode) | Export all 4 vertical presets into `vertical/` (no 16:9 kept) |
-| `--crop-bars` | `False` | Auto-detect and crop baked-in black letterbox/pillarbox bars before vertical formatting |
-| `--sequential` | `False` | Sequential numeric filenames (`01.mp4` / `01_<preset>.mp4`) |
+| `--crop-bars` | `False` | Auto-detect and crop baked-in black letterbox/pillarbox bars before vertical formatting (`--no-crop-bars` turns off a setting saved in a report) |
+| `--sequential` | `False` | Sequential numeric filenames (`01.mp4` / `01_<preset>.mp4`; `--no-sequential` turns off a setting saved in a report) |
 | `--start-index` | `1` | Starting sequence number for clip filenames |
 | `--out-folder` | `None` | Explicit clip subfolder path (overrides `<output-dir>/<input_stem>`) |
-| `--output-dir` | `./output_clips` | Base directory for exported clips and `clips_report.json` |
-| `--no-report` | `False` | Skip writing `clips_report.json` |
-| `--dry-run` | `False` | Print resolved/detected JSON timestamps without cutting files |
+| `--output-dir` | `./output_clips` | Base directory for exported clips and reports |
+| `--no-report` | `False` | Skip writing `clips_report_<mode>.json` (AI runs can then not be re-exported) |
+| `--dry-run` | `False` | Print resolved/detected JSON timestamps without cutting files (AI mode still saves its report) |
+
+## Tests
+
+No GPU, API key, or video needed:
+
+```bash
+python -m unittest discover tests
+```
 
 ## License
 

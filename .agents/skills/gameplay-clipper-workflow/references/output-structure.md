@@ -15,17 +15,17 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
     │   │   ├── 01_9x16-blur.mp4
     │   │   ├── 02_9x16-crop.mp4
     │   │   └── ...
-    │   ├── clips_report.json
+    │   ├── clips_report_auto.json
     │   └── metadata.txt                      # Vertical metadata (YouTube Shorts + Instagram Reels)
     ├── 02 - <Researched Title>\              # manual horizontal video
     │   ├── horizontal\
     │   │   └── 01.mp4
-    │   ├── clips_report.json
+    │   ├── clips_report_manual.json
     │   └── metadata.txt                      # YouTube long-form metadata only
     ├── 04-05 - <Researched Title>\           # merged horizontal video
     │   ├── horizontal\
     │   │   └── 01.mp4
-    │   ├── clips_report.json
+    │   ├── clips_report_merge.json
     │   └── metadata.txt                      # YouTube long-form metadata only
     └── 11 - <Researched Title>\              # hybrid (full horizontal + auto vertical)
         ├── horizontal\
@@ -36,7 +36,7 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
         │   ├── 01_9x16-1x1-blur.mp4
         │   ├── 01_9x16-blur.mp4
         │   └── ...
-        ├── clips_report.json
+        ├── clips_report_auto.json + clips_report_manual.json
         └── metadata.txt                      # Both Horizontal (YT) + Vertical (YT Shorts & IG Reels)
 ```
 
@@ -47,6 +47,7 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
   - Inside `horizontal/`: `01.mp4`, `02.mp4`, ... (no slug, no score tag).
   - Inside `vertical/`: `01_<preset>.mp4`, `02_<preset>.mp4`, ... where `<preset>` is `9x16-crop`, `9x16-4x5-blur`, `9x16-1x1-blur`, or `9x16-blur`.
 - **Single `metadata.txt` per video subfolder:** All clip metadata for that video folder lives in one file: `<video-folder>/metadata.txt`.
+- **One report per mode:** `clips_report_auto.json`, `clips_report_manual.json`, or `clips_report_merge.json`, so hybrid folders keep both. Keep `clips_report_auto.json`: `--from-report` needs it. Older folders may still have a single `clips_report.json`, which `--from-report` also accepts if it came from an AI run.
 - **No 16:9 AI highlight leftovers:** In `auto` / `ai clip` mode, export only the `vertical/` folder. Delete any intermediate 16:9 AI highlight files (never raw source files).
 - **Merged folder naming:** Use the source index range, e.g., `04-05 - <Researched Title>`, `12-14 - <Researched Title>`, `16-18 - <Researched Title>`.
 - **Platform-neutral vertical naming:** Call vertical assets **vertical clips** (used for both YouTube Shorts and Instagram Reels), not platform-specific names like "Instagram clips".

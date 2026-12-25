@@ -28,7 +28,8 @@ Read the relevant reference doc before executing that stage:
 6. **Black-bar cropping (`--crop-bars`):** Only check/enable `--crop-bars` for **vertical** exports. Most games are true 16:9 and do not need it; cinemascope games (e.g., *Senua's Saga: Hellblade II*) have baked-in letterbox bars that must be removed before creating the foreground crop and blurred backdrop.
 7. **Sequential clip filenames:** Export clips numbered strictly in sequence (`01.mp4`, `02.mp4` inside `horizontal/`; `01_<preset>.mp4`, `02_<preset>.mp4` inside `vertical/`). Keep the single `metadata.txt` in the parent video subfolder.
 8. **Use `--accurate` for timestamped cuts/merges:** Whenever the user specifies explicit timestamps, pass `--accurate` so cuts are frame-exact (`h264_nvenc` GPU first, automatic `libx264` CPU fallback). For untrimmed full-file copies with no edit points, lossless `-c copy` is safe and instant.
-9. **Research before naming:** Look up official chapter/mission/boss names (e.g., IGN wikis/walkthroughs) and search-friendly spellings before finalizing folder names, titles, descriptions, and tags.
+9. **Never pay for the same analysis twice:** To change score, padding, clip length, or format after an AI run, use `--from-report <folder>/clips_report_auto.json` instead of re-running AI detection.
+10. **Research before naming:** Look up official chapter/mission/boss names (e.g., IGN wikis/walkthroughs) and search-friendly spellings before finalizing folder names, titles, descriptions, and tags.
 
 ## Quick Mode Decision Matrix
 
@@ -36,6 +37,7 @@ Read the relevant reference doc before executing that stage:
 | --- | --- | --- | --- | --- |
 | `auto` / `auto clip` / `ai clip` | AI detect + `--all-vertical --sequential` (+ `--crop-bars` if letterboxed) | `<video>/vertical/` | All 4 vertical presets per clip (`01_<preset>.mp4` ...); **no 16:9 kept** | Vertical (YouTube Shorts + Instagram Reels) |
 | Manual timestamps (e.g. `till 8:15`, `6:39 to 9:55`) | `--clips ... --accurate --sequential` | `<video>/horizontal/` | `01.mp4`, `02.mp4`, ... | YouTube long-form only |
-| Untrimmed full video (`full`) | `--clips 00:00-<end> --sequential` (lossless copy) | `<video>/horizontal/` | `01.mp4` | YouTube long-form only |
+| Untrimmed full video (`full`) | `--clips 00:00- --sequential` (lossless copy) | `<video>/horizontal/` | `01.mp4` | YouTube long-form only |
 | Multi-file merge (`04 full & 05 till 1:22 -> merge`) | `--merge ... --accurate --sequential` | `<start-end> - <Title>/horizontal/` | `01.mp4` | YouTube long-form only |
+| Change score, padding, length, or format of a finished `auto` run | `--from-report <folder>/clips_report_auto.json` + changed flags (no Gemini call) | `<video>/vertical/` | Re-exported vertical clips; ask before deleting leftovers the CLI lists | Update to match the new clips |
 | Both (`full` + `auto`) | Full copy into `horizontal/` + AI mode into `vertical/` | `<video>/horizontal/` & `<video>/vertical/` | Full 16:9 + all 4 vertical presets for AI highlights (no 16:9 AI cuts) | YouTube long-form + Vertical (Shorts & Reels) |
