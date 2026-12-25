@@ -1039,6 +1039,77 @@ def merge_videos(
     )
 
 
+def parse_thumbnail_specs(raw_specs: list[str]) -> list[tuple[Path, float]]:
+    """Parse FILE@TIME specs into (clip, seconds). The file name may contain * to match all vertical presets."""
+    shots: list[tuple[Path, float]] = []
+    for spec in raw_specs:
+        path_str, separator, time_str = spec.strip().rpartition("@")
+        if not separator:
+            raise UsageError(f"Invalid thumbnail {spec!r}. Expected FILE@TIME (e.g. 01.mp4@00:12).")
+        try:
+            time_sec = parse_timestamp(time_str)
+        except ValueError as exc:
+            raise UsageError(f"Invalid thumbnail {spec!r}: {exc}") from None
+
+        path = Path(path_str).expanduser()
+        path = path.parent.resolve() / path.name
+        # Only the file name is a pattern, so folders with [ or * in their name still work.
+        clips = [path] if path.is_file() else sorted(p for p in path.parent.glob(path.name) if p.is_file())
+        if not clips:
+            raise UsageError(f"Thumbnail video not found: {path}")
+        for clip in clips:
+            duration = get_video_duration(clip)
+            if duration is not None and time_sec >= duration:
+                raise UsageError(f"Thumbnail time {time_str} is past the end of {clip.name} ({format_mmss(duration)}).")
+            shots.append((clip, time_sec))
+    return shots
+
+
+def save_thumbnails(shots: list[tuple[Path, float]], output_dir: Path, out_folder: Path | None) -> list[Path]:
+    """Save one full-resolution JPEG per shot as <video folder>/thumbnails/<clip name>.jpg.
+
+    Clips inside horizontal/ or vertical/ use their parent video folder. Any other video, such as a
+    raw recording, uses <output_dir>/<stem>, so nothing is written next to source footage.
+    """
+    outputs: dict[Path, tuple[Path, float]] = {}
+    for clip, time_sec in shots:
+        if out_folder is not None:
+            folder = out_folder
+        elif clip.parent.name in ("horizontal", "vertical"):
+            folder = clip.parent.parent
+        else:
+            folder = output_dir / clip.stem
+        out_path = folder / "thumbnails" / f"{clip.stem}.jpg"
+        if out_path in outputs:
+            raise UsageError(f"Two thumbnails would be saved as {out_path}. Pass one time per clip.")
+        outputs[out_path] = (clip, time_sec)
+
+    for out_path, (clip, time_sec) in outputs.items():
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        # FFmpeg reports success without writing anything when no frame is found, so write to a
+        # temporary name and only replace an earlier thumbnail once a new one exists.
+        temp_path = out_path.with_name(f".{out_path.stem}.tmp.jpg")
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner",
+            "-ss", format_ffmpeg_timestamp(time_sec),
+            "-i", str(clip),
+            "-map", "0:v:0",
+            "-frames:v", "1",
+            # JPEG viewers assume full-range BT.601, while HD video is limited-range BT.709.
+            "-vf", "scale=out_color_matrix=bt601:out_range=pc",
+            "-q:v", "2",
+            "-update", "1",
+            str(temp_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.returncode != 0 or not temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+            raise RuntimeError(f"FFmpeg failed saving a thumbnail from {clip.name}:\n{res.stderr.strip()}")
+        temp_path.replace(out_path)
+        print(f"[Thumbnail] Saved {out_path} (frame at {format_mmss(time_sec)})", file=sys.stderr)
+    return list(outputs)
+
+
 def cut_segments(
     input_video: Path,
     segments: list[PreparedSegment],
@@ -1432,7 +1503,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         nargs="?",
         default=None,
-        help="Path to the gameplay MP4 file (omit with --merge; optional with --from-report).",
+        help="Path to the gameplay MP4 file (omit with --merge or --thumbnail; optional with --from-report).",
     )
     parser.add_argument(
         "--model",
@@ -1481,6 +1552,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Trim and merge 2+ videos into one horizontal 16:9 file. "
             'Syntax: FILE, FILE@START-END, FILE@START-, FILE@-END (e.g. "04.mp4" "05.mp4@00:00-01:22").'
+        ),
+    )
+    parser.add_argument(
+        "--thumbnail",
+        nargs="+",
+        default=None,
+        metavar="FILE@TIME",
+        help=(
+            "Save a full-resolution JPEG of the frame at TIME (within that file) into the video folder's "
+            'thumbnails/, e.g. "horizontal/01.mp4@02:15" or "vertical/01_*.mp4@00:12" for every preset of clip 01.'
         ),
     )
     parser.add_argument(
@@ -1596,8 +1677,11 @@ def main() -> int:
 def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     is_merge = bool(args.merge)
     is_manual = bool(args.clips)
-    if sum((is_merge, is_manual, args.from_report is not None)) > 1:
-        parser.error("Use only one of --clips, --merge, or --from-report.")
+    is_thumbnail = bool(args.thumbnail)
+    if sum((is_merge, is_manual, is_thumbnail, args.from_report is not None)) > 1:
+        parser.error("Use only one of --clips, --merge, --thumbnail, or --from-report.")
+    if is_thumbnail and args.input_video is not None:
+        parser.error("Pass the video inside --thumbnail as FILE@TIME, not as input_video.")
     if args.start_index < 1:
         parser.error("--start-index must be >= 1.")
     if args.min_score is not None and not 1 <= args.min_score <= 10:
@@ -1607,12 +1691,22 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             parser.error(f"{flag} must be non-negative.")
     if args.ai_timeout < 1:
         parser.error("--ai-timeout must be at least 1 second.")
-    if args.input_video is None and not is_merge and args.from_report is None:
-        parser.error("input_video is required unless using --merge or --from-report.")
+    if args.input_video is None and not is_merge and not is_thumbnail and args.from_report is None:
+        parser.error("input_video is required unless using --merge, --thumbnail, or --from-report.")
 
     ensure_ffmpeg_installed()
     resolved_output_dir = args.output_dir.expanduser().resolve()
     resolved_out_folder = args.out_folder.expanduser().resolve() if args.out_folder is not None else None
+
+    if is_thumbnail:
+        shots = parse_thumbnail_specs(args.thumbnail)
+        print(json.dumps([{"video": str(clip), "time": format_mmss(time_sec)} for clip, time_sec in shots], indent=2))
+        if args.dry_run:
+            print("[Dry Run] Skipping thumbnails.", file=sys.stderr)
+            return 0
+        save_thumbnails(shots, resolved_output_dir, resolved_out_folder)
+        return 0
+
     encoder = select_encoder(force_cpu=args.cpu_encode)
 
     if is_merge:

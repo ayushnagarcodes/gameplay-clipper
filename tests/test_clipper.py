@@ -53,7 +53,7 @@ class FakeFFmpeg:
         if self.fail(cmd):
             return SimpleNamespace(returncode=1, stdout="", stderr="simulated failure")
         for arg in cmd[1:]:
-            if arg.endswith(".mp4") and cmd[cmd.index(arg) - 1] != "-i":
+            if arg.endswith((".mp4", ".jpg")) and cmd[cmd.index(arg) - 1] != "-i":
                 Path(arg).write_text("OUTPUT")
         return ok
 
@@ -370,6 +370,49 @@ class EncoderTests(ClipperTestCase):
                 clipper.create_proxy_video(self.video, self.tmp / "proxy.mp4")
             (cmd,) = ffmpeg.commands
             self.assertEqual("cuda" in cmd, uses_cuda, platform)
+
+
+class ThumbnailTests(ClipperTestCase):
+    def setUp(self):
+        super().setUp()
+        self.folder = self.tmp / "07 - [Draugr] Fight"
+        for name in ("horizontal/01.mp4", "vertical/01_9x16-crop.mp4", "vertical/01_9x16-blur.mp4", "vertical/02_9x16-crop.mp4"):
+            self.make_source(f"{self.folder.name}/{name}")
+
+    def saved(self, folder=None):
+        return sorted(p.name for p in ((folder or self.folder) / "thumbnails").glob("*"))
+
+    def test_one_thumbnail_per_clip_and_preset(self):
+        code, _, _, ffmpeg = self.cli(
+            "--thumbnail", f"{self.folder}/horizontal/01.mp4@02:15", f"{self.folder}/vertical/01_*.mp4@00:12.5"
+        )
+        self.assertEqual((code, self.saved()), (0, ["01.jpg", "01_9x16-blur.jpg", "01_9x16-crop.jpg"]))
+        times = [cmd[cmd.index("-ss") + 1] for cmd in ffmpeg.commands]
+        self.assertEqual(times, ["00:02:15.000", "00:00:12.500", "00:00:12.500"])
+
+    def test_raw_recording_never_gets_files_next_to_it(self):
+        self.cli("--thumbnail", f"{self.video}@00:12", "--output-dir", self.tmp / "out")
+        self.assertEqual(self.saved(self.tmp / "out" / "07"), ["07.jpg"])
+        self.assertEqual(list(self.video.parent.iterdir()), [self.video])
+
+    def test_bad_specs_are_readable_errors(self):
+        clip = f"{self.folder}/horizontal/01.mp4"
+        for specs, message in (
+            ([clip], "Expected FILE@TIME"),
+            ([f"{clip}@abc"], "Unsupported timestamp"),
+            ([f"{clip}@10:00"], "past the end"),
+            ([f"{self.folder}/vertical/09_*.mp4@00:01"], "not found"),
+            ([f"{clip}@00:01", f"{clip}@00:02"], "one time per clip"),
+        ):
+            code, _, err, ffmpeg = self.cli("--thumbnail", *specs)
+            self.assertEqual((code, ffmpeg.commands), (1, []), specs)
+            self.assertIn(message, err)
+
+    def test_failed_thumbnail_keeps_the_previous_one(self):
+        previous = self.make_source(f"{self.folder.name}/thumbnails/01.jpg")
+        with self.assertRaises(RuntimeError):
+            self.cli("--thumbnail", f"{self.folder}/horizontal/01.mp4@00:01", ffmpeg=FakeFFmpeg(fail=lambda cmd: True))
+        self.assertEqual((previous.read_text(), self.saved()), ("SOURCE", ["01.jpg"]))
 
 
 class MergeAndSetupTests(ClipperTestCase):
