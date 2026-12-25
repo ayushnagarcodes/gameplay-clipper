@@ -344,6 +344,12 @@ class BlackBarTests(ClipperTestCase):
     def test_full_screen_parts_of_a_letterboxed_recording_are_not_cropped(self):
         self.assertIsNone(self.crop_for(lambda t: "1920:1080:0:0" if t < 100 else "1920:802:0:140", 10, 60))
 
+    def test_dark_scenes_in_a_full_screen_game_are_not_cropped(self):
+        for dark_box in ("1582:1080:332:0", "1920:900:0:0", "1700:940:40:140", None):
+            for dark_until in (110, 600):  # One dark clip, then a recording that is dark throughout.
+                box = self.crop_for(lambda t, d=dark_box, end=dark_until: d if t < end else "1920:1080:0:0", 10, 100)
+                self.assertIsNone(box, (dark_box, dark_until))
+
     def test_recording_without_bars(self):
         self.assertIsNone(self.crop_for(lambda t: "1920:1072:0:4", 10, 60))
         # A letterboxed cutscene in a full-screen game is still cropped, as before.

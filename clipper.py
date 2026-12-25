@@ -741,17 +741,24 @@ class BlackBars:
             detect_picture_box(input_video, 0.0, duration, self.dims, samples=21) if self.dims and duration else None
         )
 
-    def _has_bars(self, box: tuple[int, int, int, int] | None) -> bool:
-        return box is not None and (self.dims[0] - box[0] >= MIN_BAR_PX or self.dims[1] - box[1] >= MIN_BAR_PX)
+    def _fills_frame(self, box: tuple[int, int, int, int]) -> bool:
+        return self.dims[0] - box[0] < MIN_BAR_PX and self.dims[1] - box[1] < MIN_BAR_PX
+
+    def _is_real(self, box: tuple[int, int, int, int] | None) -> bool:
+        """Real bars are the same size on both sides. Dark scenery at an edge is not."""
+        if box is None or self._fills_frame(box):
+            return False
+        width, height, left, top = box
+        return all(abs(gap) <= MIN_BAR_PX / 2 for gap in (self.dims[0] - width - 2 * left, self.dims[1] - height - 2 * top))
 
     def crop_for(self, start_sec: float, end_sec: float) -> str | None:
         """Return a crop filter like 'crop=1920:802:0:140', or None when there are no bars to remove."""
         if self.dims is None:
             return None
         box = detect_picture_box(self.input_video, start_sec, end_sec, self.dims)
-        if self._has_bars(self.recording_box) and (box is None or self._has_bars(box)):
+        if self._is_real(self.recording_box) and (box is None or not self._fills_frame(box)):
             box = self.recording_box
-        return "crop={}:{}:{}:{}".format(*box) if box is not None and self._has_bars(box) else None
+        return "crop={}:{}:{}:{}".format(*box) if self._is_real(box) else None
 
 
 def build_vertical_filter(output_format: str, pre_crop: str | None = None) -> str:
