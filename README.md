@@ -13,7 +13,7 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 - **4-Stage AI Highlight Pipeline (vertical-only by default):**
   1. **Fast Proxy (`temp/`):** Transcodes a lightweight 480p, 1 fps H.264 + 64k mono AAC proxy using CUDA hardware decoding (`-hwaccel cuda`) with automatic CPU fallback.
   2. **Upload & Poll:** Uploads the proxy to the Gemini Files API and polls until `ACTIVE`.
-  3. **Structured Analysis:** Analyzes visual HUD/combat peaks and in-game audio cues with Pydantic-validated JSON output and exponential backoff on HTTP 429 rate limits and transient 5xx errors. Malformed clips are skipped with a warning.
+  3. **Structured Analysis:** Analyzes visual HUD/combat peaks and in-game audio cues with Pydantic-validated JSON output and exponential backoff on HTTP 429 rate limits, transient 5xx errors, and dropped or timed-out requests. Malformed clips are skipped with a warning.
   4. **Vertical Export & Cleanup:** Filters by `--min-score`, merges nearby/overlapping segments within 3s (never into a clip longer than `--max-clip-len`), pads timestamps, exports **all 4 vertical `1080×1920` presets** directly into `vertical/` (no intermediate 16:9 AI highlight files kept), writes `clips_report_auto.json` (with Gemini token counts), and deletes both local proxies and remote Gemini files in a `finally` block.
 - **Manual Time-Range Clipping (`--clips`):** Cut user-specified `A1-A2`, `B1-B2` timestamps directly with FFmpeg into `horizontal/`—skipping proxy generation, Gemini uploads, and API calls completely.
 - **Re-Export Without Gemini (`--from-report`):** Change the score threshold, padding, clip length, or format of a previous AI run from its saved report, with no upload and no tokens.
@@ -122,6 +122,7 @@ See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gamep
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--model` | `gemini-3.8-flash` | Gemini model ID (`gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-3.5-flash-lite`) |
+| `--ai-timeout` | `300` | Seconds to wait for each Gemini request. A timed-out request is retried once, then the run stops cleanly |
 | `--game` | `None` | Game title passed into the analysis prompt for context |
 | `--min-score` | `7` | Minimum hype score (`1`–`10`) required to export in AI mode |
 | `--from-report` | `None` | Re-export AI clips from a saved `clips_report_auto.json` without calling Gemini |

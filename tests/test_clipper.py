@@ -20,6 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clipper
 from google.genai.errors import APIError
 
+try:
+    import httpx2 as httpx  # Used by newer google-genai releases.
+except ImportError:
+    import httpx
+
 ENCODERS = {"rtx": "h264_nvenc libx264", "cpu": "libx264"}
 
 
@@ -218,6 +223,19 @@ class GeminiTests(ClipperTestCase):
             clipper.analyze_video_with_retry(client, None, "model", None)
         self.assertEqual(client.calls, 1)
 
+    def test_timeouts_and_dropped_connections_are_retried(self):
+        for error in (httpx.ReadTimeout("slow"), httpx.ConnectError("offline"), httpx.RemoteProtocolError("dropped")):
+            client = FakeGemini(responses=[error, gemini_response([])])
+            clipper.analyze_video_with_retry(client, None, "model", None)
+            self.assertEqual(client.calls, 2, error)
+
+    def test_repeated_timeouts_give_up_early_with_a_readable_error(self):
+        for error in (httpx.ReadTimeout("slow"), APIError(504, {"error": {"message": "deadline"}})):
+            client = FakeGemini(responses=[error] * 5)
+            with self.assertRaisesRegex(clipper.UsageError, "did not answer in time"):
+                clipper.analyze_video_with_retry(client, None, "model", None)
+            self.assertEqual(client.calls, 2, error)
+
     def test_malformed_items_are_skipped_when_sdk_cannot_parse(self):
         good = highlight("00:10", "00:20").model_dump()
         response = SimpleNamespace(parsed=None, text=json.dumps([good, {**good, "hype_score": 99}, {}]), usage_metadata=None)
@@ -253,6 +271,15 @@ class AutoModeTests(ClipperTestCase):
         report = json.loads(self.report.read_text())
         self.assertEqual(report["token_usage"]["total_token_count"], 60500)
         self.assertEqual(self.gemini.deleted, ["files/abc"])
+        self.assertEqual(list((self.tmp / "project" / "temp").iterdir()), [])
+
+    def test_gemini_client_gets_a_timeout_and_a_stall_cleans_up(self):
+        gemini = FakeGemini(responses=[httpx.ReadTimeout("slow")] * 2)
+        with mock.patch("clipper.genai.Client", return_value=gemini) as client:
+            code, _, err, _ = self.cli(self.video, "--out-folder", self.out, "--ai-timeout", "90")
+        self.assertEqual((code, client.call_args.kwargs["http_options"].timeout), (1, 90_000))
+        self.assertIn("Error: Gemini model", err)
+        self.assertEqual(gemini.deleted, ["files/abc"])
         self.assertEqual(list((self.tmp / "project" / "temp").iterdir()), [])
 
     def test_manual_run_keeps_the_auto_report(self):

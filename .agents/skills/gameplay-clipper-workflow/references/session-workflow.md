@@ -60,6 +60,8 @@ Run from the repository root with `.venv\Scripts\python.exe`.
 
 *(AI mode defaults to `--all-vertical`, saving `01_9x16-crop.mp4`, `01_9x16-blur.mp4`, `01_9x16-4x5-blur.mp4`, `01_9x16-1x1-blur.mp4`, ... inside `vertical/` and keeping zero 16:9 AI highlight files.)*
 
+If Gemini does not answer, the run stops after two `--ai-timeout` waits (default `300`s each) and cleans up after itself. Retry later or with another `--model` instead of killing the process, which would leave the uploaded proxy behind.
+
 ### B. Converting Already-Cut 16:9 AI Clips to Vertical (then deleting intermediates)
 
 When resuming a folder where 16:9 AI cuts were previously exported:

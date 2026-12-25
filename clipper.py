@@ -50,8 +50,10 @@ DEFAULT_MIN_SCORE = 7
 DEFAULT_AI_PAD = 2.0
 DEFAULT_AI_MERGE_GAP = 3.0
 DEFAULT_AI_MAX_CLIP_LEN = 60.0
+DEFAULT_AI_TIMEOUT = 300.0
 
 RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
+MAX_TIMEOUT_ATTEMPTS = 2
 
 ANALYSIS_PROMPT_TEMPLATE = """You are an expert gaming video editor reviewing raw gameplay footage of {game_name}. There is NO microphone commentary—rely strictly on visual action, HUD changes, and in-game audio cues.
 
@@ -265,26 +267,43 @@ def get_file_state_name(file_obj: Any) -> str:
     return str(state).split(".")[-1].upper()
 
 
+def has_base_class(exc: Exception, name: str) -> bool:
+    """Match by class name, because google-genai raises httpx or httpx2 errors depending on version."""
+    return any(cls.__name__ == name for cls in type(exc).__mro__)
+
+
+def is_timeout_error(exc: Exception) -> bool:
+    """Return True if Gemini did not answer in time, on our side or on the server (504)."""
+    return has_base_class(exc, "TimeoutException") or (isinstance(exc, APIError) and exc.code == 504)
+
+
 def is_retryable_error(exc: Exception) -> bool:
-    """Return True for rate limits (429) and transient Gemini server errors (5xx)."""
+    """Return True for rate limits (429), transient server errors (5xx), timeouts, and dropped connections."""
     if isinstance(exc, APIError):
         return getattr(exc, "code", None) in RETRYABLE_HTTP_CODES
+    if has_base_class(exc, "TransportError"):
+        return True
     msg = str(exc).upper()
     return any(marker in msg for marker in ("429", "RESOURCE_EXHAUSTED", "RATE LIMIT", "503 UNAVAILABLE"))
 
 
 def call_with_retry(func: Callable[[], Any], label: str, max_retries: int = 5) -> Any:
-    """Call func, retrying transient Gemini errors with exponential backoff."""
+    """Call func, retrying transient Gemini errors with exponential backoff.
+
+    Timeouts get fewer attempts: each one already waited the full limit and may have used tokens.
+    """
     delay = 4.0
+    timeouts = 0
     for attempt in range(1, max_retries + 1):
         try:
             return func()
         except Exception as exc:
-            if attempt == max_retries or not is_retryable_error(exc):
+            timeouts += is_timeout_error(exc)
+            if attempt == max_retries or timeouts >= MAX_TIMEOUT_ATTEMPTS or not is_retryable_error(exc):
                 raise
             reason = f"HTTP {exc.code}" if isinstance(exc, APIError) else type(exc).__name__
             print(
-                f"{label} Gemini is busy or rate limited ({reason}). Retrying in {delay:.0f}s "
+                f"{label} Gemini is busy or not responding ({reason}). Retrying in {delay:.0f}s "
                 f"(attempt {attempt}/{max_retries})...",
                 file=sys.stderr,
             )
@@ -357,17 +376,25 @@ def analyze_video_with_retry(
     resolved_game = game_name.strip() if game_name and game_name.strip() else "this video game"
     prompt = ANALYSIS_PROMPT_TEMPLATE.format(game_name=resolved_game)
 
-    print(f"[Stage 3/4] Analyzing gameplay with model '{model_name}'...", file=sys.stderr)
+    print(f"[Stage 3/4] Analyzing gameplay with model '{model_name}' (can take a few minutes)...", file=sys.stderr)
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=list[HighlightClip],
     )
-    response = call_with_retry(
-        # Video file MUST come before the text prompt.
-        lambda: client.models.generate_content(model=model_name, contents=[uploaded_file, prompt], config=config),
-        "[Stage 3/4]",
-        max_retries=max_retries,
-    )
+    try:
+        response = call_with_retry(
+            # Video file MUST come before the text prompt.
+            lambda: client.models.generate_content(model=model_name, contents=[uploaded_file, prompt], config=config),
+            "[Stage 3/4]",
+            max_retries=max_retries,
+        )
+    except Exception as exc:
+        if not is_timeout_error(exc):
+            raise
+        raise UsageError(
+            f"Gemini model '{model_name}' did not answer in time. Try again later, use another --model, "
+            "or raise --ai-timeout for long videos."
+        ) from exc
     usage = extract_token_usage(response)
     if usage:
         print(f"[Stage 3/4] Gemini tokens used: {usage.get('total_token_count', 'unknown')}", file=sys.stderr)
@@ -1389,6 +1416,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Gemini model ID to use (default: gemini-3.8-flash; e.g. gemini-4-hydrogen, gemini-3.5-flash-lite).",
     )
     parser.add_argument(
+        "--ai-timeout",
+        type=float,
+        default=DEFAULT_AI_TIMEOUT,
+        help="Seconds to wait for each Gemini request before retrying once and then giving up (default: 300).",
+    )
+    parser.add_argument(
         "--game",
         default=None,
         help='Optional game title for prompt context (e.g. "Ghost of Tsushima", "Valorant").',
@@ -1548,6 +1581,8 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     for flag, value in (("--pad", args.pad), ("--merge-gap", args.merge_gap), ("--max-clip-len", args.max_clip_len)):
         if value is not None and value < 0:
             parser.error(f"{flag} must be non-negative.")
+    if args.ai_timeout < 1:
+        parser.error("--ai-timeout must be at least 1 second.")
     if args.input_video is None and not is_merge and args.from_report is None:
         parser.error("input_video is required unless using --merge or --from-report.")
 
@@ -1690,7 +1725,10 @@ def run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     if not api_key:
         raise UsageError("GEMINI_API_KEY is not set in .env or environment.")
 
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=round(args.ai_timeout * 1000)),  # Milliseconds.
+    )
     proxy_path = PROJECT_DIR / "temp" / f"{slugify(input_video.stem, 32)}_{uuid.uuid4().hex[:8]}_proxy.mp4"
     uploaded_file: Any = None
 
