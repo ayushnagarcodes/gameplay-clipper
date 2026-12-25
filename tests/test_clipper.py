@@ -25,7 +25,7 @@ try:
 except ImportError:
     import httpx
 
-ENCODERS = {"rtx": "h264_nvenc libx264", "cpu": "libx264"}
+ENCODERS = {"rtx": "h264_nvenc libx264", "mac": "h264_videotoolbox libx264", "cpu": "libx264"}
 
 
 def highlight(start: str, end: str, score: int = 8, title: str = "clip") -> clipper.HighlightClip:
@@ -334,6 +334,8 @@ class EncoderTests(ClipperTestCase):
         for machine, platform, expected in (
             ("rtx", "win32", "h264_nvenc"),
             ("rtx", "linux", "h264_nvenc"),
+            ("mac", "darwin", "h264_videotoolbox"),
+            ("mac", "win32", "libx264"),
             ("cpu", "darwin", "libx264"),
         ):
             used = self.export(FakeFFmpeg(ENCODERS[machine]), platform, "--accurate")
@@ -356,6 +358,18 @@ class EncoderTests(ClipperTestCase):
     def test_gpu_failure_falls_back_to_cpu(self):
         ffmpeg = FakeFFmpeg(fail=lambda cmd: "h264_nvenc" in cmd)
         self.assertEqual(self.export(ffmpeg, "win32", "--accurate"), ["h264_nvenc", "libx264"])
+
+    def test_proxy_decode_uses_cuda_except_on_macos(self):
+        for platform, uses_cuda in (("win32", True), ("linux", True), ("darwin", False)):
+            ffmpeg = FakeFFmpeg()
+            with (
+                mock.patch("clipper.subprocess.run", ffmpeg),
+                mock.patch("clipper.sys.platform", platform),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                clipper.create_proxy_video(self.video, self.tmp / "proxy.mp4")
+            (cmd,) = ffmpeg.commands
+            self.assertEqual("cuda" in cmd, uses_cuda, platform)
 
 
 class MergeAndSetupTests(ClipperTestCase):

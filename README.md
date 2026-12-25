@@ -11,7 +11,7 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 ## Features
 
 - **4-Stage AI Highlight Pipeline (vertical-only by default):**
-  1. **Fast Proxy (`temp/`):** Transcodes a lightweight 480p, 1 fps H.264 + 64k mono AAC proxy using CUDA hardware decoding (`-hwaccel cuda`) with automatic CPU fallback.
+  1. **Fast Proxy (`temp/`):** Transcodes a lightweight 480p, 1 fps H.264 + 64k mono AAC proxy using CUDA hardware decoding (`-hwaccel cuda`) with automatic CPU fallback (macOS decodes on the CPU, which is faster there).
   2. **Upload & Poll:** Uploads the proxy to the Gemini Files API and polls until `ACTIVE`.
   3. **Structured Analysis:** Analyzes visual HUD/combat peaks and in-game audio cues with Pydantic-validated JSON output and exponential backoff on HTTP 429 rate limits, transient 5xx errors, and dropped or timed-out requests. Malformed clips are skipped with a warning.
   4. **Vertical Export & Cleanup:** Filters by `--min-score`, merges nearby/overlapping segments within 3s (never into a clip longer than `--max-clip-len`), pads timestamps, exports **all 4 vertical `1080×1920` presets** directly into `vertical/` (no intermediate 16:9 AI highlight files kept), writes `clips_report_auto.json` (with Gemini token counts), and deletes both local proxies and remote Gemini files in a `finally` block.
@@ -19,7 +19,7 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 - **Re-Export Without Gemini (`--from-report`):** Change the score threshold, padding, clip length, or format of a previous AI run from its saved report, with no upload and no tokens.
 - **Multi-File Trim & Merge (`--merge`):** Combine 2+ videos (each full or trimmed via `FILE@START-END`, `FILE@START-`, `FILE@-END`) into one seamless horizontal `16:9` MP4 inside `horizontal/`.
 - **Opt-In Vertical Export & Auto Black-Bar Cropping (`--format`, `--all-vertical`, `--crop-bars`):** Generate `1080×1920` H.264/AAC vertical clips for YouTube Shorts & Instagram Reels with optional automatic removal of baked-in letterbox/pillarbox black bars (via FFmpeg `cropdetect`) before applying blur/crop layouts. Exporting all 4 presets decodes the source once and falls back to one export per preset if the GPU can't run them together.
-- **GPU-Accelerated Frame-Exact Cuts (`--accurate`):** Uses `h264_nvenc` (with automatic `libx264` CPU fallback) for fast frame-exact trims, merges, and vertical encodes.
+- **GPU-Accelerated Frame-Exact Cuts (`--accurate`):** Uses `h264_nvenc` on NVIDIA GPUs or `h264_videotoolbox` on macOS (with automatic `libx264` CPU fallback) for fast frame-exact trims, merges, and vertical encodes.
 - **Cross-Agent Workflow Skill (`AGENTS.md` + `.agents/skills/`):** Ships a full reusable skill bundle covering source-file safety guardrails, session-start metadata opt-in checks, `horizontal/` & `vertical/` folder structure, and research-backed YouTube/Instagram title & metadata generation.
 
 ## Prerequisites
@@ -27,7 +27,7 @@ Automated highlight clipper and fast manual range cutter for raw gameplay and vi
 - **Python** 3.10+
 - **FFmpeg** and **FFprobe** available on `PATH`
 - **Gemini API key** in `.env` *(only required for AI highlight mode — the **free tier** from [Google AI Studio](https://aistudio.google.com/apikey) works fine! `--clips`, `--merge`, and `--from-report` work completely offline)*
-- *(Optional)* NVIDIA GPU (NVDEC/NVENC) for faster proxies and encodes
+- *(Optional)* NVIDIA GPU (NVDEC/NVENC) for faster proxies and encodes. Apple Silicon Macs use VideoToolbox encoding automatically
 
 ## Setup
 
@@ -36,6 +36,17 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
+
+On macOS:
+
+```bash
+brew install ffmpeg
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+The examples below use Windows paths. On macOS, run `python clipper.py` with the same flags.
 
 Create a `.env` file in the project root:
 
@@ -77,7 +88,7 @@ Cut exact user-specified intervals (`START-END`, `START-` to the end, or `START-
 .\.venv\Scripts\python.exe clipper.py "C:\path\to\replay.mp4" --clips "00:00-08:15" --accurate --sequential --out-folder "C:\path\to\output\02 - Fight"
 ```
 
-Use `--accurate` for frame-exact timestamped cuts (`h264_nvenc` GPU with `libx264` CPU fallback). Omit `--accurate` for instant lossless `-c copy` (ideal for untrimmed full-video copies).
+Use `--accurate` for frame-exact timestamped cuts (`h264_nvenc` GPU with `libx264` CPU fallback). On macOS the GPU encoder is `h264_videotoolbox`. Omit `--accurate` for instant lossless `-c copy` (ideal for untrimmed full-video copies).
 
 ### 3. Multi-File Trim & Merge (`--merge`)
 
@@ -132,8 +143,8 @@ See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gamep
 | `--pad` | `2` (AI) / `0` (manual) | Seconds of buffer added before start and after end |
 | `--merge-gap` | `3` (AI) / disabled (manual) | Merge overlapping or nearby clips within `N` seconds (measured before padding) |
 | `--max-clip-len` | `60` (AI) / no limit (manual) | Don't merge neighbours into a clip longer than `N` seconds, padding included (`0` = no limit). A single longer clip is kept whole, and neighbours kept apart can share a few seconds of padding |
-| `--accurate` | `False` | Frame-exact re-encode (`h264_nvenc` w/ `libx264` CPU fallback + AAC) |
-| `--cpu-encode` | `False` | Force `libx264` CPU encoding instead of `h264_nvenc` |
+| `--accurate` | `False` | Frame-exact re-encode (`h264_nvenc`, or `h264_videotoolbox` on macOS, w/ `libx264` CPU fallback + AAC) |
+| `--cpu-encode` | `False` | Force `libx264` CPU encoding instead of the GPU encoder |
 | `--format` | `all-vertical` (AI) / `original` (manual/merge) | Single aspect-ratio preset (`original`, `9x16-crop`, `9x16-blur`, `9x16-4x5-blur`, `9x16-1x1-blur`) |
 | `--all-vertical` | `False` (auto-on in AI mode) | Export all 4 vertical presets into `vertical/` (no 16:9 kept) |
 | `--crop-bars` | `False` | Auto-detect and crop baked-in black letterbox/pillarbox bars before vertical formatting (`--no-crop-bars` turns off a setting saved in a report) |
