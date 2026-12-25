@@ -1,7 +1,7 @@
 ---
 name: gameplay-clipper-workflow
 description: End-to-end clipping, merging, vertical Shorts/Reels formatting, black-bar removal, structured folder organization, and researched YouTube/Instagram title & metadata generation workflow for the gameplay-clipper CLI. Activate at the start of any video clipping session or whenever editing clipping conventions.
-compatibility: Requires Python 3.10+, FFmpeg/FFprobe on PATH, and optional NVIDIA GPU (CUDA/NVENC) or Apple Silicon Mac (VideoToolbox) for faster encodes (NVIDIA also speeds up the proxy step). Gemini API key (.env) required only for AI auto-clip mode.
+compatibility: Requires Python 3.10+, FFmpeg/FFprobe on PATH, and optional NVIDIA GPU (CUDA/NVENC) or Apple Silicon Mac (VideoToolbox) for faster encodes (NVIDIA also speeds up the proxy step). Gemini API key (.env) required only for AI auto-clip mode; thumbnails are reviewed by the agent.
 ---
 
 # Gameplay Clipper Workflow Skill
@@ -21,7 +21,7 @@ Read the relevant reference doc before executing that stage:
 ## Hard Guardrails
 
 1. **Never touch source files:** Never rename, move, overwrite, or delete raw input videos. Output folders and `metadata.md` hold the researched titles—source files stay intact.
-2. **Always confirm opt-in at session start:** Ask the user at the start of each new clipping session whether they want **auto title & metadata generation with structured `horizontal/` / `vertical/` folders** (user prefers opt-in by default, opt-out when requested).
+2. **Always confirm opt-in at session start:** Ask the user at the start of each new clipping session whether they want **auto title & metadata generation with structured `horizontal/` / `vertical/` folders** (user prefers opt-in by default, opt-out when requested). In the same message, ask whether they also want **thumbnails** (off unless they say yes, because reviewing them uses the agent's own allowance).
 3. **Auto/AI clip trigger words:** Only run AI auto-detection when the user explicitly writes `auto`, `auto clip`, or `ai clip`.
 4. **Auto/AI clip output rule (vertical-only):** When running AI auto-clip mode, export **all 4 vertical presets** (`9x16-crop`, `9x16-4x5-blur`, `9x16-1x1-blur`, `9x16-blur`) into `vertical/` so the user can pick the best framing manually. **Never keep** intermediate 16:9 AI highlight cuts. Refer to them as **vertical clips** (platform-neutral; used for both YouTube Shorts and Instagram Reels).
 5. **Non-auto output rule (horizontal-only):** Manual cuts and merges without an `auto`/`ai clip` instruction export **16:9 horizontal only** into `horizontal/`. Omit vertical/Shorts/Reels sections from that folder's `metadata.md`.
@@ -29,7 +29,7 @@ Read the relevant reference doc before executing that stage:
 7. **Sequential clip filenames:** Export clips numbered strictly in sequence (`01.mp4`, `02.mp4` inside `horizontal/`; `01_<preset>.mp4`, `02_<preset>.mp4` inside `vertical/`). Keep the single `metadata.md` in the parent video subfolder.
 8. **Use `--accurate` for timestamped cuts/merges:** Whenever the user specifies explicit timestamps, pass `--accurate` so cuts are frame-exact (`h264_nvenc` GPU first, or `h264_videotoolbox` on macOS, automatic `libx264` CPU fallback). For untrimmed full-file copies with no edit points, lossless `-c copy` is safe and instant.
 9. **Never pay for the same analysis twice:** To change score, padding, clip length, or format after an AI run, use `--from-report <folder>/clips_report_auto.json` instead of re-running AI detection.
-10. **Save the thumbnail, don't just describe it:** For every clip, save the recommended frame with `--thumbnail "<clip>@<time>"`, look at the image to confirm it shows the scene and is sharp, then embed it in `metadata.md`.
+10. **Thumbnails are opt-in, and you are the reviewer:** Only when the user opted in, follow template H in [`references/session-workflow.md`](references/session-workflow.md): run `--find-thumbnails <report> --agent-review`, judge the shortlist yourself, and finish the best with `--pick`. Always pass `--agent-review`; without it the CLI spends the user's Gemini quota on a job you can do. **Never pick a frame you have not opened at full size**, because small previews hide blur. If nothing is good enough, say so instead of saving a weak one.
 11. **Research before naming:** Look up official chapter/mission/boss names (e.g., IGN wikis/walkthroughs) and search-friendly spellings before finalizing folder names, titles, descriptions, and tags.
 
 ## Quick Mode Decision Matrix
@@ -41,5 +41,6 @@ Read the relevant reference doc before executing that stage:
 | Untrimmed full video (`full`) | `--clips 00:00- --sequential` (lossless copy) | `<video>/horizontal/` | `01.mp4` | YouTube long-form only |
 | Multi-file merge (`04 full & 05 till 1:22 -> merge`) | `--merge ... --accurate --sequential` | `<start-end> - <Title>/horizontal/` | `01.mp4` | YouTube long-form only |
 | Change score, padding, length, or format of a finished `auto` run | `--from-report <folder>/clips_report_auto.json` + changed flags (no Gemini call) | `<video>/vertical/` | Re-exported vertical clips; ask before deleting leftovers the CLI lists | Update to match the new clips |
-| Thumbnail for a finished clip | `--thumbnail "<video>/horizontal/01.mp4@02:15"` or `"<video>/vertical/01_*.mp4@00:12"` | `<video>/thumbnails/` | `01.jpg` or `01_<preset>.jpg` | Embed the image and its time |
+| Thumbnails (opt-in) | `--find-thumbnails "<video>/clips_report_<mode>.json" --agent-review`, then the same with `--pick <ids>` | `<video>/thumbnails/` | Up to 3 per clip, e.g. `h01-04.jpg`, `v01-07.jpg` | Embed each image |
+| One exact frame the user names | `--thumbnail "<video>/horizontal/01.mp4@02:15"` or `"<video>/vertical/01_*.mp4@00:12"` | `<video>/thumbnails/` | `01.jpg` or `01_<preset>.jpg` | Embed the image and its time |
 | Both (`full` + `auto`) | Full copy into `horizontal/` + AI mode into `vertical/` | `<video>/horizontal/` & `<video>/vertical/` | Full 16:9 + all 4 vertical presets for AI highlights (no 16:9 AI cuts) | YouTube long-form + Vertical (Shorts & Reels) |

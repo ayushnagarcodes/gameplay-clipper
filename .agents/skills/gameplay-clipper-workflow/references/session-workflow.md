@@ -7,8 +7,9 @@ Step-by-step procedure for running a complete clipping session using `clipper.py
 At the start of a new clipping session, always ask/confirm:
 
 1. **Title & metadata opt-in:** Do you want auto title & metadata generation (`metadata.md` per video subfolder) with structured `horizontal/` and `vertical/` folders?
-2. **Source & output paths:** Confirm the raw footage folder (read-only) and target output root (e.g., `C:\Users\ayush\Videos\gameplay-clipper\<Game Name>`).
-3. **Black bars check (only if any `auto` / vertical clip is requested):** Note whether the game has baked-in letterbox/pillarbox bars (if unsure, run a quick `cropdetect` check on one clip).
+2. **Thumbnails opt-in (off unless they say yes):** Do you want me to find thumbnails for the clips? I review the frames myself, which uses your agent allowance and no Gemini quota.
+3. **Source & output paths:** Confirm the raw footage folder (read-only) and target output root (e.g., `C:\Users\ayush\Videos\gameplay-clipper\<Game Name>`).
+4. **Black bars check (only if any `auto` / vertical clip is requested):** Note whether the game has baked-in letterbox/pillarbox bars (if unsure, run a quick `cropdetect` check on one clip).
 
 > **Reminder:** Never rename, move, or edit raw source files.
 
@@ -125,33 +126,52 @@ Pass `--cpu-encode` to skip the GPU encoder and encode directly with `libx264`.
 
 Settings not passed are reused from the report. If fewer clips are exported than before, the higher-numbered files from the earlier export stay in `vertical/`. The CLI lists them; confirm with the user before deleting any.
 
-### H. Save Thumbnails (`--thumbnail`)
+### H. Find Thumbnails (opt-in, `--find-thumbnails`)
 
-Times are positions **inside the exported clip**, not in the raw recording. Use one moment per clip; `01_*.mp4` saves it for all 4 presets.
+Only when the user asked for thumbnails. The CLI scans the raw recording and shortlists frames locally, and **you review them**. Always pass `--agent-review`, so no Gemini quota is used.
 
-```powershell
-.\.venv\Scripts\python.exe clipper.py `
-  --thumbnail "C:\output\...\02 - Researched Title\horizontal\01.mp4@02:15" `
-    "C:\output\...\07 - Researched Title\vertical\01_*.mp4@00:12"
-```
-
-If you have not seen the footage, find the moment with a contact sheet first. This one has a tile every 3 seconds, 10 per row, so row 2, tile 4 is `00:39`. Keep `round=up:start_time=0`, otherwise the tiles do not match their times.
+**1. Shortlist** 12 frames per clip. Pass the clip report, so frames come from the recording instead of the cropped exports. If the recording has moved, pass its path first.
 
 ```powershell
-ffmpeg -y -i "C:\output\...\vertical\01_9x16-1x1-blur.mp4" -vf "fps=1/3:round=up:start_time=0,scale=230:-2,tile=10x3" -frames:v 1 -update 1 "<scratch folder>\sheet.png"
+.\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\output\...\07 - Researched Title\clips_report_auto.json" --agent-review
 ```
 
-Save the sheet outside the video folder and delete it afterwards.
+For a merged video, pass the merged file instead: `--find-thumbnails "...\horizontal\01.mp4"`. The whole range is decoded, so expect a long clip to take a while.
 
-Images go into each video folder's `thumbnails/`. After an AI run, subtract the clip's `start_sec` in `clips_report_auto.json` from a source time to get the clip time.
+**2. Look at the contact sheet**, `thumbnails/candidates/<clip>-sheet1.jpg`. Frames run left to right, then down, in ID order: the sixth tile of `v02` is `v02-06`. Note 3-5 finalists.
 
-**Open every saved image before recommending it.** Fast combat frames are often motion-blurred, so if the frame is blurred, dark, or not the scene you described, shift the time by 0.2-1s (`00:12.5` works) and run it again. The new image replaces the old one.
+**3. Open every finalist at full size** (`candidates/v02-06.jpg`). This step is not optional: motion blur and hidden faces do not show on the sheet. Reject a frame if:
+
+- the character, face, or weapon is blurred, smeared, or glitched (sharp sparks do not make up for a blurred subject)
+- hair, a hand, an object, or an effect covers the face or the main action
+- nothing is happening: walking, an empty view, or a back view with no action
+- it is too dark to read at phone size
+
+**4. If none pass, loop:**
+
+- For a great moment with a bad frame, search around it: `--find-thumbnails "<recording>@07:46.5-07:47.5" --agent-review --out-folder "<video folder>"`. These IDs start with `t`, such as `t07m46s-05`.
+- For new moments, run step 1 again with `--round 2`, then `--round 3`.
+- After round 3, tell the user the clip has no good thumbnail. Quiet clips often don't. Offer a frame from a neighbouring clip of the same scene.
+
+**5. Finish the best, up to 3 per clip.** The number after `@` is where the action is, from `0` (left edge) to `1` (right edge); the default is `0.5`.
+
+```powershell
+.\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\output\...\07 - Researched Title\clips_report_auto.json" --pick v01-02 v02-08@0.45
+```
+
+This removes black bars, crops around the action, lifts dark frames, and saves `thumbnails/v02-08.jpg`. Horizontal clips get 1920x1080. Vertical clips get a 1080x1920 cover in the `9x16-1x1-blur` layout; add `--format 9x16-4x5-blur` or another preset to change it. A `t` candidate is 16:9 unless you pass `--format`.
+
+**6. Open the finished images** and check the crop did not cut off the action. If it did, change the position and pick again. Then embed them in `metadata.md` and let the user choose.
+
+`thumbnails/candidates/` is only working material. Offer to delete it once the user has chosen.
+
+**One exact frame:** when the user names the moment, use `--thumbnail "<clip>@<time>"` instead. The time is inside the exported clip, and `01_*.mp4` saves it for all 4 presets. It saves the frame as it is, bars included.
 
 ## Stage 6: Verification & Metadata Delivery
 
 1. Verify every expected file exists inside `horizontal/` and/or `vertical/` using `ffprobe` (resolution, codec, duration, audio stream).
 2. Confirm no leftover intermediate 16:9 AI highlight files exist in `auto` folders.
 3. Confirm `temp/` is empty (all proxies and temporary merge parts deleted).
-4. Save one thumbnail moment per clip (template H) and check each image.
+4. If the user opted in, find thumbnails (template H).
 5. Write `metadata.md` inside **each** video subfolder using the templates in [`output-structure.md`](output-structure.md).
 6. Present a concise summary table with folder links, clip counts, durations, and any notes (e.g., detected crop rectangle, skipped clips if score < `--min-score`, malformed clips skipped with a warning, Gemini `token_usage` from `clips_report_auto.json`).

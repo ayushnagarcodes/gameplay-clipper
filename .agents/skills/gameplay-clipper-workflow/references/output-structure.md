@@ -16,19 +16,19 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
     │   │   ├── 02_9x16-crop.mp4
     │   │   └── ...
     │   ├── clips_report_auto.json
-    │   ├── thumbnails\                       # One .jpg per exported clip file
+    │   ├── thumbnails\                       # Only if opted in: h01-04.jpg, v01-07.jpg, ...
     │   └── metadata.md                       # Vertical metadata (YouTube Shorts + Instagram Reels)
     ├── 02 - <Researched Title>\              # manual horizontal video
     │   ├── horizontal\
     │   │   └── 01.mp4
     │   ├── clips_report_manual.json
-    │   ├── thumbnails\                       # One .jpg per exported clip file
+    │   ├── thumbnails\                       # Only if opted in: h01-04.jpg, v01-07.jpg, ...
     │   └── metadata.md                       # YouTube long-form metadata only
     ├── 04-05 - <Researched Title>\           # merged horizontal video
     │   ├── horizontal\
     │   │   └── 01.mp4
     │   ├── clips_report_merge.json
-    │   ├── thumbnails\                       # One .jpg per exported clip file
+    │   ├── thumbnails\                       # Only if opted in: h01-04.jpg, v01-07.jpg, ...
     │   └── metadata.md                       # YouTube long-form metadata only
     └── 11 - <Researched Title>\              # hybrid (full horizontal + auto vertical)
         ├── horizontal\
@@ -40,7 +40,7 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
         │   ├── 01_9x16-blur.mp4
         │   └── ...
         ├── clips_report_auto.json + clips_report_manual.json
-        ├── thumbnails\                       # 01.jpg + 01_<preset>.jpg
+        ├── thumbnails\                       # Only if opted in: h01-04.jpg, v01-07.jpg, ...
         └── metadata.md                       # Both Horizontal (YT) + Vertical (YT Shorts & IG Reels)
 ```
 
@@ -51,7 +51,7 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
   - Inside `horizontal/`: `01.mp4`, `02.mp4`, ... (no slug, no score tag).
   - Inside `vertical/`: `01_<preset>.mp4`, `02_<preset>.mp4`, ... where `<preset>` is `9x16-crop`, `9x16-4x5-blur`, `9x16-1x1-blur`, or `9x16-blur`.
 - **Single `metadata.md` per video subfolder:** All clip metadata for that video folder lives in one file: `<video-folder>/metadata.md`.
-- **Thumbnails:** `thumbnails/01.jpg` for `horizontal/01.mp4`, and `thumbnails/01_<preset>.jpg` for each vertical preset. Create them with `--thumbnail`, one moment per clip, and embed them in `metadata.md`.
+- **Thumbnails (opt-in):** Up to 3 per clip in `thumbnails/`, named by clip and candidate: `h01-04.jpg` is candidate 4 of horizontal clip 01, `v01-07.jpg` is candidate 7 of vertical clip 01, and `t07m46s-05.jpg` came from a search around 07:46. `--thumbnail` saves `01.jpg` or `01_<preset>.jpg`. The shortlist in `thumbnails/candidates/` can be deleted once the user has chosen.
 - **Older folders** may still have a `metadata.txt`. Leave it as is unless the user asks to convert it.
 - **One report per mode:** `clips_report_auto.json`, `clips_report_manual.json`, or `clips_report_merge.json`, so hybrid folders keep both. Keep `clips_report_auto.json`: `--from-report` needs it. Older folders may still have a single `clips_report.json`, which `--from-report` also accepts if it came from an AI run.
 - **No 16:9 AI highlight leftovers:** In `auto` / `ai clip` mode, export only the `vertical/` folder. Delete any intermediate 16:9 AI highlight files (never raw source files).
@@ -68,7 +68,7 @@ Avoid characters illegal on Windows paths (`<`, `>`, `:`, `"`, `/`, `\`, `|`, `?
 Write real Markdown so the file previews cleanly. Two rules:
 
 - Put every field the user pastes somewhere (titles, descriptions, captions, tags, hashtags) in its own `text` code block. It stays exactly as typed and gets a copy button in most viewers.
-- Embed the saved thumbnails with relative paths (`thumbnails/01.jpg`), so the preview still works if the folder is moved.
+- Embed saved thumbnails with relative paths (`thumbnails/h01-04.jpg`), best first, so the preview still works if the folder is moved. Leave the thumbnail lines out if the user did not opt in or no frame was good enough.
 
 ### Template A: Horizontal Only (YouTube Long-Form)
 
@@ -83,9 +83,12 @@ Write real Markdown so the file previews cleanly. Two rules:
 
 `horizontal/01.mp4` · <MM:SS>
 
-![Clip 01 thumbnail](thumbnails/01.jpg)
+![Clip 01 thumbnail, option 1](thumbnails/h01-04.jpg)
 
-**Thumbnail:** `thumbnails/01.jpg`, frame at <MM:SS> in the clip: <what the frame shows>
+**Thumbnail options:**
+
+1. `thumbnails/h01-04.jpg` (recommended): <what it shows and why it works>
+2. `thumbnails/h01-09.jpg`: <what it shows>
 
 ### Title
 
@@ -131,11 +134,10 @@ Write real Markdown so the file previews cleanly. Two rules:
 
 `vertical/01_*.mp4` · Source window <MM:SS> to <MM:SS> · Hype <score>/10
 
-| 9x16-crop | 9x16-4x5-blur | 9x16-1x1-blur | 9x16-blur |
-| --- | --- | --- | --- |
-| ![crop](thumbnails/01_9x16-crop.jpg) | ![4x5](thumbnails/01_9x16-4x5-blur.jpg) | ![1x1](thumbnails/01_9x16-1x1-blur.jpg) | ![blur](thumbnails/01_9x16-blur.jpg) |
-
-**Cover:** `thumbnails/01_<preset>.jpg`, frame at <MM:SS> in the clip: <what the frame shows>
+| Cover 1 (recommended) | Cover 2 | Cover 3 |
+| --- | --- | --- |
+| ![cover 1](thumbnails/v01-07.jpg) | ![cover 2](thumbnails/v01-02.jpg) | ![cover 3](thumbnails/v01-11.jpg) |
+| <what it shows> | <what it shows> | <what it shows> |
 
 **Why this moment works (first 3s):** <Brief cue on the action/visual/audio peak>
 
