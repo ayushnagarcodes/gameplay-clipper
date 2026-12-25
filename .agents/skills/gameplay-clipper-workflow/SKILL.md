@@ -1,7 +1,7 @@
 ---
 name: gameplay-clipper-workflow
 description: End-to-end clipping, merging, vertical Shorts/Reels formatting, black-bar removal, structured folder organization, and researched YouTube/Instagram title & metadata generation workflow for the gameplay-clipper CLI. Activate at the start of any video clipping session or whenever editing clipping conventions.
-compatibility: Requires Python 3.10+, FFmpeg/FFprobe on PATH, and optional NVIDIA GPU (CUDA/NVENC) for faster proxy/encode steps. Gemini API key (.env) required only for AI auto-clip mode.
+compatibility: Requires Python 3.10+, FFmpeg/FFprobe on PATH, and optional NVIDIA GPU (CUDA/NVENC) or Apple Silicon Mac (VideoToolbox) for faster encodes (NVIDIA also speeds up the proxy step). Gemini API key (.env) required only for AI auto-clip mode.
 ---
 
 # Gameplay Clipper Workflow Skill
@@ -27,7 +27,7 @@ Read the relevant reference doc before executing that stage:
 5. **Non-auto output rule (horizontal-only):** Manual cuts and merges without an `auto`/`ai clip` instruction export **16:9 horizontal only** into `horizontal/`. Omit vertical/Shorts/Reels sections from that folder's `metadata.txt`.
 6. **Black-bar cropping (`--crop-bars`):** Only check/enable `--crop-bars` for **vertical** exports. Most games are true 16:9 and do not need it; cinemascope games (e.g., *Senua's Saga: Hellblade II*) have baked-in letterbox bars that must be removed before creating the foreground crop and blurred backdrop.
 7. **Sequential clip filenames:** Export clips numbered strictly in sequence (`01.mp4`, `02.mp4` inside `horizontal/`; `01_<preset>.mp4`, `02_<preset>.mp4` inside `vertical/`). Keep the single `metadata.txt` in the parent video subfolder.
-8. **Use `--accurate` for timestamped cuts/merges:** Whenever the user specifies explicit timestamps, pass `--accurate` so cuts are frame-exact (`h264_nvenc` GPU first, automatic `libx264` CPU fallback). For untrimmed full-file copies with no edit points, lossless `-c copy` is safe and instant.
+8. **Use `--accurate` for timestamped cuts/merges:** Whenever the user specifies explicit timestamps, pass `--accurate` so cuts are frame-exact (`h264_nvenc` GPU first, or `h264_videotoolbox` on macOS, automatic `libx264` CPU fallback). For untrimmed full-file copies with no edit points, lossless `-c copy` is safe and instant.
 9. **Never pay for the same analysis twice:** To change score, padding, clip length, or format after an AI run, use `--from-report <folder>/clips_report_auto.json` instead of re-running AI detection.
 10. **Research before naming:** Look up official chapter/mission/boss names (e.g., IGN wikis/walkthroughs) and search-friendly spellings before finalizing folder names, titles, descriptions, and tags.
 

@@ -237,15 +237,20 @@ def create_proxy_video(input_video: Path, proxy_path: Path) -> None:
         str(proxy_path),
     ]
 
-    cuda_cmd = ["ffmpeg", "-y", "-hwaccel", "cuda", "-i", str(input_video), *common_output_args]
-    print("[Stage 1/4] Creating 480p 1fps proxy (trying CUDA hwaccel)...", file=sys.stderr)
-    cuda_res = subprocess.run(cuda_cmd, capture_output=True, text=True)
-    if cuda_res.returncode == 0 and proxy_path.exists() and proxy_path.stat().st_size > 0:
-        size_mb = proxy_path.stat().st_size / (1024 * 1024)
-        print(f"[Stage 1/4] Proxy ready via CUDA ({size_mb:.2f} MB): {proxy_path.name}", file=sys.stderr)
-        return
-    cuda_stderr = f"CUDA stderr:\n{cuda_res.stderr.strip()}\n"
-    print("[Stage 1/4] CUDA decode failed; falling back to CPU decoding...", file=sys.stderr)
+    cuda_stderr = ""
+    if sys.platform == "darwin":
+        # No CUDA on macOS, and VideoToolbox decode was 2-6x slower than CPU here (M4).
+        print("[Stage 1/4] Creating 480p 1fps proxy (CPU decode)...", file=sys.stderr)
+    else:
+        cuda_cmd = ["ffmpeg", "-y", "-hwaccel", "cuda", "-i", str(input_video), *common_output_args]
+        print("[Stage 1/4] Creating 480p 1fps proxy (trying CUDA hwaccel)...", file=sys.stderr)
+        cuda_res = subprocess.run(cuda_cmd, capture_output=True, text=True)
+        if cuda_res.returncode == 0 and proxy_path.exists() and proxy_path.stat().st_size > 0:
+            size_mb = proxy_path.stat().st_size / (1024 * 1024)
+            print(f"[Stage 1/4] Proxy ready via CUDA ({size_mb:.2f} MB): {proxy_path.name}", file=sys.stderr)
+            return
+        cuda_stderr = f"CUDA stderr:\n{cuda_res.stderr.strip()}\n"
+        print("[Stage 1/4] CUDA decode failed; falling back to CPU decoding...", file=sys.stderr)
 
     cpu_cmd = ["ffmpeg", "-y", "-i", str(input_video), *common_output_args]
     cpu_res = subprocess.run(cpu_cmd, capture_output=True, text=True)
@@ -760,17 +765,27 @@ def is_nvenc_available() -> bool:
     return res.returncode == 0 and "h264_nvenc" in res.stdout
 
 
+def is_videotoolbox_available() -> bool:
+    """Return True on macOS when FFmpeg has the h264_videotoolbox encoder."""
+    if sys.platform != "darwin":
+        return False
+    res = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True)
+    return res.returncode == 0 and "h264_videotoolbox" in res.stdout
+
+
 def select_encoder(force_cpu: bool) -> str:
-    """Pick h264_nvenc when available, then libx264."""
+    """Pick h264_nvenc when available, then h264_videotoolbox (macOS only), then libx264."""
     if force_cpu:
         return "libx264"
     if is_nvenc_available():
         return "h264_nvenc"
+    if is_videotoolbox_available():
+        return "h264_videotoolbox"
     return "libx264"
 
 
 def build_video_encode_args(encoder: str) -> list[str]:
-    """Return H.264 encode flags for NVENC or libx264 (CPU fallback)."""
+    """Return H.264 encode flags for NVENC, VideoToolbox (macOS), or libx264 (CPU fallback)."""
     if encoder == "h264_nvenc":
         return [
             "-c:v",
@@ -781,6 +796,15 @@ def build_video_encode_args(encoder: str) -> list[str]:
             "19",
             "-b:v",
             "0",
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if encoder == "h264_videotoolbox":
+        return [
+            "-c:v",
+            "h264_videotoolbox",
+            "-q:v",
+            "65",
             "-pix_fmt",
             "yuv420p",
         ]
@@ -1496,7 +1520,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cpu-encode",
         action="store_true",
-        help="Disable h264_nvenc GPU encoding and force libx264.",
+        help="Disable GPU encoding (h264_nvenc, or h264_videotoolbox on macOS) and force libx264.",
     )
     parser.add_argument(
         "--format",

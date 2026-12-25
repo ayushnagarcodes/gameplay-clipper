@@ -46,7 +46,7 @@ ffmpeg -hide_banner -ss 00:05:30 -i "source.mp4" -frames:v 10 -vf "cropdetect=li
 
 ## Stage 5: CLI Command Templates
 
-Run from the repository root with `.venv\Scripts\python.exe`.
+Run from the repository root with `.venv\Scripts\python.exe` (macOS: `.venv/bin/python`, `\` instead of a backtick for line continuation).
 
 ### A. AI Auto-Clip (vertical-only, all 4 presets, no 16:9 kept)
 
@@ -79,7 +79,7 @@ When resuming a folder where 16:9 AI cuts were previously exported:
 
 After verifying all 4 vertical files exist and pass `ffprobe`, remove the old **intermediate output** 16:9 highlight MP4s (never delete raw source files!).
 
-### C. Manual Horizontal Cut (frame-exact `--accurate` via NVENC)
+### C. Manual Horizontal Cut (frame-exact `--accurate` via GPU)
 
 ```powershell
 .\.venv\Scripts\python.exe clipper.py "C:\source\02 - Fight.mp4" `
@@ -112,7 +112,7 @@ Syntax per part: `FILE`, `FILE@START-END`, `FILE@START-`, or `FILE@-END`.
 
 ### F. Force CPU Encoding (if needed)
 
-Pass `--cpu-encode` to skip `h264_nvenc` and encode directly with `libx264`.
+Pass `--cpu-encode` to skip the GPU encoder and encode directly with `libx264`.
 
 ### G. Re-Export AI Clips With Different Settings (no Gemini call)
 
