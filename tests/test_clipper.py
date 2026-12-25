@@ -37,8 +37,9 @@ def highlight(start: str, end: str, score: int = 8, title: str = "clip") -> clip
 class FakeFFmpeg:
     """Stands in for subprocess.run: records commands and writes placeholder outputs."""
 
-    def __init__(self, encoders: str = ENCODERS["rtx"], fail=lambda cmd: False, dims=None):
+    def __init__(self, encoders: str = ENCODERS["rtx"], fail=lambda cmd: False, dims=None, scan=b""):
         self.encoders, self.fail, self.dims, self.commands = encoders, fail, dims or {}, []
+        self.scan = scan  # Raw bytes for the thumbnail scan.
 
     def __call__(self, cmd, **_):
         ok = SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -52,6 +53,8 @@ class FakeFFmpeg:
         self.commands.append(cmd)
         if self.fail(cmd):
             return SimpleNamespace(returncode=1, stdout="", stderr="simulated failure")
+        if "rawvideo" in cmd:
+            ok.stdout = self.scan
         for arg in cmd[1:]:
             if arg.endswith((".mp4", ".jpg")) and cmd[cmd.index(arg) - 1] != "-i":
                 Path(arg).write_text("OUTPUT")
@@ -413,6 +416,116 @@ class ThumbnailTests(ClipperTestCase):
         with self.assertRaises(RuntimeError):
             self.cli("--thumbnail", f"{self.folder}/horizontal/01.mp4@00:01", ffmpeg=FakeFFmpeg(fail=lambda cmd: True))
         self.assertEqual((previous.read_text(), self.saved()), ("SOURCE", ["01.jpg"]))
+
+
+def scan_frame(edges: list[int], level: int = 80) -> bytes:
+    """One scanned frame: a 12x6 grid of edge strength above a 12x6 grid of flat colour."""
+    return b"".join(bytes([edge] * 3) for edge in edges) + bytes([level] * 72 * 3)
+
+
+class FindThumbnailTests(ClipperTestCase):
+    def setUp(self):
+        super().setUp()
+        self.out = self.tmp / "out"
+        self.report = self.out / "clips_report_auto.json"
+        self.write_report()
+        self.key = self.patch("os.getenv", return_value="test-key")
+        # 40 seconds at 30 fps, with detail rising and falling.
+        self.scan = b"".join(scan_frame([20 + i % 97] * 72) for i in range(1200))
+
+    def write_report(self, **changes):
+        clip = {"start_sec": 60.0, "end_sec": 100.0, "output_file": "C:\\out\\vertical\\02_9x16-crop.mp4\nC:\\out\\x.mp4"}
+        report = {"mode": "auto", "input_video": str(self.video), "output_format": "all-vertical", "exported_clips": [clip]}
+        self.report.parent.mkdir(exist_ok=True)
+        self.report.write_text(json.dumps({**report, **changes}))
+
+    def find(self, *args, gemini=None):
+        with mock.patch("clipper.genai.Client", return_value=gemini, side_effect=None if gemini else AssertionError("no Gemini")):
+            return self.cli("--find-thumbnails", self.report, *args, ffmpeg=FakeFFmpeg(scan=self.scan))
+
+    def saved(self):
+        return sorted(p.name for p in (self.out / "thumbnails").glob("*.jpg"))
+
+    @staticmethod
+    def pick(frame, score=8, focus_x=0.5):
+        return clipper.ThumbnailPick(frame=frame, score=score, focus_x=focus_x, reason="clear")
+
+    def test_agent_review_only_saves_candidates_and_never_calls_gemini(self):
+        code, out, _, _ = self.find("--agent-review")
+        ids = [c["id"] for c in json.loads(out)[0]["candidates"]]
+        self.assertEqual((code, ids), (0, [f"v02-{n:02d}" for n in range(1, 13)]))
+        self.assertEqual(self.saved(), [])
+        self.assertTrue((self.out / "thumbnails/candidates/v02-sheet1.jpg").is_file())
+        self.assertEqual(list(self.video.parent.iterdir()), [self.video])
+
+        self.find("--agent-review", "--round", "2")
+        self.assertIn("v02-13", clipper.load_candidates(self.out))
+        self.assertIn("v02-01", clipper.load_candidates(self.out))
+
+    def test_pick_crops_around_the_subject_and_keeps_the_clip_shape(self):
+        self.find("--agent-review")
+        for args, crop, size in (
+            (["v02-03"], "crop=1080:1080:420:0", "1080:1920"),
+            (["v02-03.jpg@1"], "crop=1080:1080:840:0", "1080:1920"),
+            (["v02-03@0", "--format", "original"], "crop=1920:1080:0:0", "1920:1080"),
+        ):
+            code, _, _, ffmpeg = self.find("--pick", *args)
+            graph = ffmpeg.commands[-1][ffmpeg.commands[-1].index("-vf") + 1]
+            self.assertEqual((code, self.saved()), (0, ["v02-03.jpg"]))
+            self.assertTrue(graph.startswith(crop) and size in graph, graph)
+
+    def test_gemini_tries_new_frames_until_some_are_good_enough(self):
+        answers = [gemini_response([self.pick(1, score=6)]), gemini_response([self.pick(2), self.pick(99), self.pick(5, 9)])]
+        gemini = FakeGemini(responses=answers)
+        code, out, _, _ = self.find(gemini=gemini)
+        self.assertEqual((code, gemini.calls, self.saved()), (0, 2, ["v02-14.jpg", "v02-17.jpg"]))
+        self.assertEqual([t["score"] for t in json.loads(out)[0]["thumbnails"]], [9, 8])
+
+    def test_gemini_may_find_nothing(self):
+        gemini = FakeGemini(responses=[gemini_response([])] * 3)
+        code, _, err, _ = self.find(gemini=gemini)
+        self.assertEqual((code, gemini.calls, self.saved()), (0, 3, []))
+        self.assertIn("no frame was good enough", err)
+
+    def test_candidates_survive_without_a_key_or_an_answer(self):
+        self.key.return_value = ""
+        code, _, err, _ = self.find()
+        self.assertEqual((code, "No GEMINI_API_KEY" in err), (0, True))
+        self.assertEqual(len(clipper.load_candidates(self.out)), 12)
+
+        self.key.return_value = "test-key"
+        code, _, err, _ = self.find(gemini=FakeGemini(responses=[httpx.ReadTimeout("slow")] * 2))
+        self.assertEqual((code, "choose with --pick" in err), (1, True))
+
+    def test_sparks_alone_do_not_win(self):
+        sparks = scan_frame([255 if i in (30, 31, 32) else 4 for i in range(72)])
+        target = clipper.ThumbnailTarget("h01", self.video, 10.0, 11.0, self.out, "original")
+        scan = sparks * 15 + scan_frame([40] * 72) + sparks * 14
+        with mock.patch("clipper.subprocess.run", FakeFFmpeg(scan=scan)):
+            self.assertEqual(clipper.rank_thumbnail_frames(target, None)[0], (10.5, 80.0))
+
+    def test_ranges_and_bad_input(self):
+        code, out, *_ = self.cli("--find-thumbnails", f"{self.video}@01:00-01:02", "--output-dir", self.tmp / "o", "--dry-run")
+        target = json.loads(out)[0]
+        self.assertEqual((code, target["clip_id"], target["folder"]), (0, "t01m00s", str(self.tmp / "o" / "07")))
+
+        vertical = self.make_source("x/vertical/01_9x16-crop.mp4")
+        for args, message in (
+            (["--find-thumbnails", vertical], "already cropped"),
+            (["--find-thumbnails", self.tmp / "gone.mp4"], "Not found"),
+            (["--find-thumbnails", self.report, "--pick", "v02-01"], "without --pick first"),
+        ):
+            code, _, err, _ = self.cli(*args)
+            self.assertEqual(code, 1, args)
+            self.assertIn(message, err)
+        for changes, message in (
+            ({"exported_clips": []}, "no exported clips"),
+            ({"mode": "merge"}, "Pass the merged file"),
+            ({"input_video": "/gone.mp4"}, "Pass its current path"),
+        ):
+            self.write_report(**changes)
+            code, _, err, _ = self.find()
+            self.assertEqual((code, message in err), (1, True), err)
 
 
 class MergeAndSetupTests(ClipperTestCase):
