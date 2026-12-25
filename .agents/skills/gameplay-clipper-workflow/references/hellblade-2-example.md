@@ -8,7 +8,7 @@ Demonstrates how `gameplay-clipper` handles a full game playthrough using mixed 
 
 - **Source format:** 18 NVIDIA recordings, AV1 `1920×1080` ~60 fps SDR (`bt709`), 48 kHz stereo AAC, ~12.3 Mbps.
 - **Baked-in black bars:** *Hellblade II* renders in **`2.39:1` cinemascope letterboxing** (`1920×802` active picture centered inside `1920×1080`, ~139 px black bars top & bottom). Pass `--crop-bars` on **all vertical exports** so both the foreground crop and blurred backdrop are completely borderless.
-- **Subtitles in bottom bar:** Brief subtitles flash inside the bottom bar (`y2 ≈ 1024`). `clipper.py`'s `--crop-bars` uses the **most frequent** `cropdetect` rectangle across 7 sampled frames, cleanly locking onto `crop=1920:802:0:140`.
+- **Subtitles in bottom bar:** Brief subtitles flash inside the bottom bar (`y2 ≈ 1024`). `clipper.py`'s `--crop-bars` uses the **most frequent** `cropdetect` rectangle across the recording's sampled frames, cleanly locking onto `crop=1920:802:0:140`.
 
 ## IGN Walkthrough Chapter & Glossary Reference
 

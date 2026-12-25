@@ -323,6 +323,35 @@ class AutoModeTests(ClipperTestCase):
         self.assertEqual(self.cli(moved, "--from-report", self.report)[0], 0)
 
 
+class BlackBarTests(ClipperTestCase):
+    """The fake recording is 600s long; box_at(seconds) says what cropdetect sees there."""
+
+    def crop_for(self, box_at, start, end):
+        def ffmpeg(cmd, **_):
+            if cmd[0] == "ffprobe":
+                return SimpleNamespace(returncode=0, stdout="600.0" if "format=duration" in cmd else "1920x1080", stderr="")
+            box = box_at(clipper.parse_timestamp(cmd[cmd.index("-ss") + 1]))
+            return SimpleNamespace(returncode=0, stdout="", stderr=f"crop={box}" if box else "")
+
+        with mock.patch("clipper.subprocess.run", ffmpeg):
+            return clipper.BlackBars(self.video).crop_for(start, end)
+
+    def test_dark_scenes_do_not_change_the_crop(self):
+        for dark_box in ("1696:802:142:140", "1920:884:0:140", "400:300:0:0", None):
+            box = self.crop_for(lambda t, dark=dark_box: dark if 100 < t < 110 else "1920:802:0:140", 101, 109)
+            self.assertEqual(box, "crop=1920:802:0:140", dark_box)
+
+    def test_full_screen_parts_of_a_letterboxed_recording_are_not_cropped(self):
+        self.assertIsNone(self.crop_for(lambda t: "1920:1080:0:0" if t < 100 else "1920:802:0:140", 10, 60))
+
+    def test_recording_without_bars(self):
+        self.assertIsNone(self.crop_for(lambda t: "1920:1072:0:4", 10, 60))
+        # A letterboxed cutscene in a full-screen game is still cropped, as before.
+        self.assertEqual(
+            self.crop_for(lambda t: "1920:802:0:140" if t < 100 else "1920:1080:0:0", 10, 60), "crop=1920:802:0:140"
+        )
+
+
 class EncoderTests(ClipperTestCase):
     NVENC = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p"]
 

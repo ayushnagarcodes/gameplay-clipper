@@ -36,14 +36,14 @@ Before creating renamed output folders or writing `metadata.md`:
 
 ## Stage 4: Pre-Flight Technical Check (for vertical exports)
 
-If the session includes any vertical export, check one representative video with `cropdetect` (or let `--crop-bars` auto-detect per clip):
+If the session includes any vertical export, check one representative video with `cropdetect` (or let `--crop-bars` detect them):
 
 ```powershell
 ffmpeg -hide_banner -ss 00:05:30 -i "source.mp4" -frames:v 10 -vf "cropdetect=limit=24:round=2:reset=0" -an -f null -
 ```
 
 - If active height/width is smaller than the container (e.g. `1920x802` inside `1920x1080` for 2.39:1 cinemascope), pass `--crop-bars` on vertical exports.
-- `clipper.py`'s `--crop-bars` samples 7 evenly spaced positions across each clip and takes the **most frequent** crop box (tie-breaking toward larger area), so fade-to-black frames and brief subtitles inside black bars do not skew detection.
+- `clipper.py`'s `--crop-bars` samples 21 evenly spaced positions across the whole recording and takes the **most frequent** crop box (tie-breaking toward larger area), so dark scenes, fades, and brief subtitles inside black bars do not skew detection. Clips that fill the frame, such as full-screen cutscenes, are left uncropped.
 
 ## Stage 5: CLI Command Templates
 

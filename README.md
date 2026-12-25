@@ -116,7 +116,7 @@ AI auto-clip mode exports all 4 presets below into `vertical/` by default (pass 
 | `9x16-1x1-blur` | Centered `1:1` square crop over blurred background | Balanced framing for cinematic third-person games |
 | `9x16-blur` | Full wide frame over blurred background | Vistas, cutscenes, and wide set-pieces |
 
-Add `--crop-bars` when a game has baked-in black bars (e.g., `2.39:1` cinemascope letterboxing like *Hellblade II*). It samples 7 frames per clip with `cropdetect` (ignoring rare fades and brief subtitles inside the bars) and strips the bars **before** building the foreground crop and blurred background. It is ignored for `--format original`.
+Add `--crop-bars` when a game has baked-in black bars (e.g., `2.39:1` cinemascope letterboxing like *Hellblade II*). It strips the bars **before** building the foreground crop and blurred background. Detection samples 21 points across the whole recording with `cropdetect`, so dark scenes, fades, and brief subtitles don't skew it. Clips that fill the frame, such as full-screen cutscenes, are left uncropped. It is ignored for `--format original`.
 
 ### 5. Thumbnails (`--find-thumbnails`)
 

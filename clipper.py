@@ -47,6 +47,8 @@ BLUR_BACKGROUND_FILTER = (
 )
 BLUR_OVERLAY_FILTER = "overlay=(W-w)/2:(H-h)/2,setsar=1"
 
+MIN_BAR_PX = 16
+
 DEFAULT_MIN_SCORE = 7
 DEFAULT_AI_PAD = 2.0
 DEFAULT_AI_MERGE_GAP = 3.0
@@ -667,24 +669,18 @@ def get_video_dimensions(video_path: Path) -> tuple[int, int] | None:
         return None
 
 
-def detect_black_bars_crop(
+def detect_picture_box(
     input_video: Path,
     start_sec: float,
     end_sec: float,
-    src_dims: tuple[int, int] | None = None,
+    src_dims: tuple[int, int],
     samples: int = 7,
-    min_bar_px: int = 16,
-) -> str | None:
-    """Detect baked-in black letterbox/pillarbox bars across a segment via FFmpeg cropdetect.
+) -> tuple[int, int, int, int] | None:
+    """Find the (width, height, x, y) of the picture inside any black bars, via FFmpeg cropdetect.
 
-    Returns an FFmpeg crop filter string like 'crop=1920:802:0:140', or None when no
-    meaningful black bars are detected. Uses the most frequent detected box (tie-breaking
+    Returns None if every sample was too dark to tell. Uses the most frequent box (tie-breaking
     toward the larger area) so rare fades or brief subtitles inside the bars do not skew it.
     """
-    if src_dims is None:
-        src_dims = get_video_dimensions(input_video)
-    if src_dims is None:
-        return None
     src_w, src_h = src_dims
     span = max(0.5, end_sec - start_sec)
 
@@ -726,17 +722,36 @@ def detect_black_bars_crop(
         return None
 
     # Prefer the most frequent crop box; tie-break toward larger area to avoid over-cropping.
-    best_w, best_h, best_x, best_y = max(
-        detections.items(),
-        key=lambda item: (item[1], item[0][0] * item[0][1]),
-    )[0]
+    return max(detections.items(), key=lambda item: (item[1], item[0][0] * item[0][1]))[0]
 
-    removed_w = src_w - best_w
-    removed_h = src_h - best_h
-    if removed_w < min_bar_px and removed_h < min_bar_px:
-        return None
 
-    return f"crop={best_w}:{best_h}:{best_x}:{best_y}"
+class BlackBars:
+    """Finds the baked-in black bars of one recording, for any range in it.
+
+    Bars rarely change during a recording, but dark scenes hide the picture's edges and give a wrong
+    box on short ranges. So the box comes from the whole recording, and a range only overrides it when
+    its picture clearly fills the frame, such as a full-screen cutscene in a letterboxed game.
+    """
+
+    def __init__(self, input_video: Path) -> None:
+        self.input_video = input_video
+        self.dims = get_video_dimensions(input_video)
+        duration = get_video_duration(input_video)
+        self.recording_box = (
+            detect_picture_box(input_video, 0.0, duration, self.dims, samples=21) if self.dims and duration else None
+        )
+
+    def _has_bars(self, box: tuple[int, int, int, int] | None) -> bool:
+        return box is not None and (self.dims[0] - box[0] >= MIN_BAR_PX or self.dims[1] - box[1] >= MIN_BAR_PX)
+
+    def crop_for(self, start_sec: float, end_sec: float) -> str | None:
+        """Return a crop filter like 'crop=1920:802:0:140', or None when there are no bars to remove."""
+        if self.dims is None:
+            return None
+        box = detect_picture_box(self.input_video, start_sec, end_sec, self.dims)
+        if self._has_bars(self.recording_box) and (box is None or self._has_bars(box)):
+            box = self.recording_box
+        return "crop={}:{}:{}:{}".format(*box) if box is not None and self._has_bars(box) else None
 
 
 def build_vertical_filter(output_format: str, pre_crop: str | None = None) -> str:
@@ -1480,13 +1495,11 @@ def find_thumbnails(args: argparse.Namespace, targets: list[ThumbnailTarget]) ->
             print("[Thumbnail] No GEMINI_API_KEY, so you choose: open the candidates and use --pick.", file=sys.stderr)
 
     results = []
-    bars: dict[Path, str | None] = {}
+    bars: dict[Path, BlackBars] = {}
     for target in targets:
         if target.source not in bars:
-            # Bars stay put for a whole recording, but dark scenes fool the detection, so sample all of it.
-            duration = get_video_duration(target.source) or target.end_sec
-            bars[target.source] = detect_black_bars_crop(target.source, 0.0, duration, samples=21)
-        bars_crop = bars[target.source]
+            bars[target.source] = BlackBars(target.source)
+        bars_crop = bars[target.source].crop_for(target.start_sec, target.end_sec)
         span = target.end_sec - target.start_sec
         print(f"[Thumbnail] Clip {target.clip_id}: scanning {span:.0f}s of {target.source.name}...", file=sys.stderr)
         ranked = rank_thumbnail_frames(target, bars_crop)
@@ -1572,7 +1585,7 @@ def cut_segments(
             ensure_not_source(_output_path(start_index + offset, seg, fmt), [input_video])
     export_dir.mkdir(parents=True, exist_ok=True)
 
-    src_dims = get_video_dimensions(input_video) if use_crop_bars else None
+    bars = BlackBars(input_video) if use_crop_bars and segments else None
 
     if all_vertical:
         mode_label = "all 4 vertical presets" + (" + auto bar crop" if use_crop_bars else "")
@@ -1592,8 +1605,8 @@ def cut_segments(
 
         if is_vertical:
             pre_crop: str | None = None
-            if use_crop_bars:
-                pre_crop = detect_black_bars_crop(input_video, seg.start_sec, seg.end_sec, src_dims=src_dims)
+            if bars is not None:
+                pre_crop = bars.crop_for(seg.start_sec, seg.end_sec)
                 if pre_crop:
                     print(f"[Stage 4/4] Detected black bars for clip {idx:02d}: {pre_crop}", file=sys.stderr)
                 else:
