@@ -15,12 +15,12 @@ At the start of a new clipping session, always ask/confirm:
 ## Stage 2: Inventory & Instruction Parsing
 
 1. List all files in the source folder (sorted numerically/alphabetically) and map each serial number (`01`, `02`, ...) to its exact filename.
-2. Check if any output folders already exist (resume work instead of re-running completed AI detections unless asked).
+2. Check if any output folders already exist (resume work instead of re-running completed AI detections unless asked). If a folder has a `clips_report_auto.json`, continue with `--from-report` (template G), including after a failed export or a `--dry-run`.
 3. Classify every instruction:
    - `auto` / `auto clip` / `ai clip` → AI highlight detection → **vertical-only** (all 4 presets in `vertical/`, **no 16:9 kept**).
    - `till MM:SS` → manual cut `00:00-MM:SS` with `--accurate`.
    - `MM:SS to MM:SS` → manual cut `MM:SS-MM:SS` with `--accurate`.
-   - `MM:SS to end` → manual cut `MM:SS-<duration>` with `--accurate`.
+   - `MM:SS to end` → manual cut `MM:SS-` with `--accurate`.
    - `full` → untouched full-length copy (lossless `-c copy`, no `--accurate` needed since there are no trim points).
    - `merge` → combine 2+ specs with `--merge`, using `--accurate` whenever any part is trimmed (ensures identical H.264/AAC codec parameters and frame-exact joins).
    - `full` + `auto` (hybrid) → full 16:9 copy into `horizontal/01.mp4` **and** AI auto-detection into `vertical/`.
@@ -60,13 +60,15 @@ Run from the repository root with `.venv\Scripts\python.exe`.
 
 *(AI mode defaults to `--all-vertical`, saving `01_9x16-crop.mp4`, `01_9x16-blur.mp4`, `01_9x16-4x5-blur.mp4`, `01_9x16-1x1-blur.mp4`, ... inside `vertical/` and keeping zero 16:9 AI highlight files.)*
 
+If Gemini does not answer, the run stops after two `--ai-timeout` waits (default `300`s each) and cleans up after itself. Retry later or with another `--model` instead of killing the process, which would leave the uploaded proxy behind.
+
 ### B. Converting Already-Cut 16:9 AI Clips to Vertical (then deleting intermediates)
 
 When resuming a folder where 16:9 AI cuts were previously exported:
 
 ```powershell
 .\.venv\Scripts\python.exe clipper.py "C:\output\...\01_clip.mp4" `
-  --clips "00:00-<duration>" `
+  --clips "00:00-" `
   --all-vertical `
   --crop-bars `
   --sequential `
@@ -91,7 +93,7 @@ After verifying all 4 vertical files exist and pass `ffprobe`, remove the old **
 
 ```powershell
 .\.venv\Scripts\python.exe clipper.py "C:\source\11 - Allies.mp4" `
-  --clips "00:00-<duration>" `
+  --clips "00:00-" `
   --sequential `
   --out-folder "C:\output\Senua's Saga Hellblade II\11 - Researched Title"
 ```
@@ -112,10 +114,21 @@ Syntax per part: `FILE`, `FILE@START-END`, `FILE@START-`, or `FILE@-END`.
 
 Pass `--cpu-encode` to skip `h264_nvenc` and encode directly with `libx264`.
 
+### G. Re-Export AI Clips With Different Settings (no Gemini call)
+
+```powershell
+.\.venv\Scripts\python.exe clipper.py `
+  --from-report "C:\output\...\07 - Researched Title\clips_report_auto.json" `
+  --min-score 8 `
+  --max-clip-len 45
+```
+
+Settings not passed are reused from the report. If fewer clips are exported than before, the higher-numbered files from the earlier export stay in `vertical/`. The CLI lists them; confirm with the user before deleting any.
+
 ## Stage 6: Verification & Metadata Delivery
 
 1. Verify every expected file exists inside `horizontal/` and/or `vertical/` using `ffprobe` (resolution, codec, duration, audio stream).
 2. Confirm no leftover intermediate 16:9 AI highlight files exist in `auto` folders.
 3. Confirm `temp/` is empty (all proxies and temporary merge parts deleted).
 4. Write `metadata.txt` inside **each** video subfolder using the templates in [`output-structure.md`](output-structure.md).
-5. Present a concise summary table with folder links, clip counts, durations, and any notes (e.g., detected crop rectangle, skipped clips if score < `--min-score`).
+5. Present a concise summary table with folder links, clip counts, durations, and any notes (e.g., detected crop rectangle, skipped clips if score < `--min-score`, malformed clips skipped with a warning, Gemini `token_usage` from `clips_report_auto.json`).

@@ -1,0 +1,385 @@
+"""Unit tests for clipper.py. FFmpeg and Gemini are faked, so no GPU, API key, or video is needed.
+
+Run from the repository root: python -m unittest discover tests
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import clipper
+from google.genai.errors import APIError
+
+try:
+    import httpx2 as httpx  # Used by newer google-genai releases.
+except ImportError:
+    import httpx
+
+ENCODERS = {"rtx": "h264_nvenc libx264", "cpu": "libx264"}
+
+
+def highlight(start: str, end: str, score: int = 8, title: str = "clip") -> clipper.HighlightClip:
+    return clipper.HighlightClip(
+        start_time=start, end_time=end, title=title, event_type="fight", reason=start, hype_score=score
+    )
+
+
+class FakeFFmpeg:
+    """Stands in for subprocess.run: records commands and writes placeholder outputs."""
+
+    def __init__(self, encoders: str = ENCODERS["rtx"], fail=lambda cmd: False, dims=None):
+        self.encoders, self.fail, self.dims, self.commands = encoders, fail, dims or {}, []
+
+    def __call__(self, cmd, **_):
+        ok = SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[0] == "ffprobe":
+            size = self.dims.get(Path(cmd[-1]).name, "1920x1080")
+            ok.stdout = "600.0" if "format=duration" in cmd else size
+            return ok
+        if "-encoders" in cmd:
+            ok.stdout = self.encoders
+            return ok
+        self.commands.append(cmd)
+        if self.fail(cmd):
+            return SimpleNamespace(returncode=1, stdout="", stderr="simulated failure")
+        for arg in cmd[1:]:
+            if arg.endswith(".mp4") and cmd[cmd.index(arg) - 1] != "-i":
+                Path(arg).write_text("OUTPUT")
+        return ok
+
+
+class ClipperTestCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.video = self.make_source("raw/07.mp4")
+        self.patch("time.sleep")
+        self.patch("PROJECT_DIR", self.tmp / "project")
+        self.patch("shutil.which", side_effect=lambda tool: f"/bin/{tool}")
+        self.patch("load_dotenv")
+
+    def patch(self, target, *args, **kwargs):
+        patcher = mock.patch(f"clipper.{target}", *args, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def make_source(self, name: str) -> Path:
+        path = self.tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("SOURCE")
+        return path
+
+    def cli(self, *args, ffmpeg: FakeFFmpeg | None = None, platform: str = "win32"):
+        """Run the CLI and return (exit code, stdout, stderr, ffmpeg)."""
+        ffmpeg = ffmpeg or FakeFFmpeg()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch("clipper.subprocess.run", ffmpeg),
+            mock.patch("clipper.sys.platform", platform),
+            mock.patch.object(sys, "argv", ["clipper.py", *map(str, args)]),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = clipper.main()
+        return code, out.getvalue(), err.getvalue(), ffmpeg
+
+
+class SourceSafetyTests(ClipperTestCase):
+    def test_merge_refuses_to_overwrite_its_own_input(self):
+        first, second = self.make_source("game/horizontal/01.mp4"), self.make_source("game/horizontal/02.mp4")
+        code, _, err, ffmpeg = self.cli("--merge", first, second, "--accurate", "--sequential", "--out-folder", self.tmp / "game")
+        self.assertEqual(code, 1)
+        self.assertIn("Refusing to overwrite source", err)
+        self.assertEqual((first.read_text(), ffmpeg.commands), ("SOURCE", []))
+
+    def test_merge_output_name_cannot_be_a_path(self):
+        other = self.make_source("raw/08.mp4")
+        for name in (str(self.video), "../raw/07.mp4", "..\\raw\\07.mp4"):
+            code, _, err, _ = self.cli("--merge", self.video, other, "--output-name", name, "--out-folder", self.tmp / "out")
+            self.assertEqual(code, 1, name)
+            self.assertIn("plain filename", err)
+        self.assertEqual(self.video.read_text(), "SOURCE")
+
+    def test_cut_refuses_to_overwrite_its_input(self):
+        source = self.make_source("game/horizontal/01.mp4")
+        code, _, err, ffmpeg = self.cli(source, "--clips", "0-5", "--sequential", "--out-folder", self.tmp / "game")
+        self.assertEqual((code, ffmpeg.commands, source.read_text()), (1, [], "SOURCE"))
+        self.assertIn("Refusing to overwrite source", err)
+
+    def test_hard_link_to_source_is_detected(self):
+        link = self.tmp / "link.mp4"
+        link.hardlink_to(self.video)
+        with self.assertRaises(clipper.UsageError):
+            clipper.ensure_not_source(link, [self.video])
+
+
+class TimestampTests(ClipperTestCase):
+    def test_parse_timestamp(self):
+        for text, expected in {"5": 5, "01:15.5": 75.5, "75:30": 4530, "1:02:03": 3723}.items():
+            self.assertEqual(clipper.parse_timestamp(text), expected)
+        for bad in ("", "1:2:3:4", "20.5s", "nan", "inf", "-5"):
+            with self.assertRaises(ValueError, msg=bad):
+                clipper.parse_timestamp(bad)
+
+    def test_open_ended_manual_ranges(self):
+        specs = ["02:52-", "02:52-end", "-01:22", "00:00-"]
+        segments = clipper.parse_manual_clip_specs(specs, pad_seconds=0, duration=600.0)
+        self.assertEqual([(s.start_sec, s.end_sec) for s in segments], [(172, 600), (172, 600), (0, 82), (0, 600)])
+
+    def test_open_ended_range_needs_a_duration(self):
+        with self.assertRaisesRegex(clipper.UsageError, "duration is unknown"):
+            clipper.parse_manual_clip_specs(["02:52-"], pad_seconds=0, duration=None)
+
+    def test_bad_range_is_a_readable_error(self):
+        code, _, err, _ = self.cli(self.video, "--clips", "abc-01:00")
+        self.assertEqual(code, 1)
+        self.assertIn("Error: Invalid range 'abc-01:00'", err)
+
+
+class SegmentTests(ClipperTestCase):
+    # The three Hellblade "07" highlights that used to chain into one 2:35 clip.
+    HELLBLADE_07 = [("06:27", "07:18"), ("07:20", "08:15"), ("08:18", "08:58")]
+
+    def spans(self, clips, **kwargs):
+        options = {"min_score": 7, "pad_seconds": 2.0, "duration": 600.0, **kwargs}
+        with contextlib.redirect_stderr(io.StringIO()):
+            return [(s.start_sec, s.end_sec) for s in clipper.prepare_segments(clips, **options)]
+
+    def test_neighbours_do_not_chain_past_the_limit(self):
+        clips = [highlight(*span) for span in self.HELLBLADE_07]
+        self.assertEqual(self.spans(clips), [(385, 440), (438, 497), (496, 540)])
+        self.assertEqual(self.spans(clips, max_clip_len=None), [(385, 540)])
+
+    def test_short_neighbours_still_merge(self):
+        self.assertEqual(self.spans([highlight("00:10", "00:20"), highlight("00:23", "00:30")]), [(8, 32)])
+
+    def test_padding_does_not_widen_the_merge_gap(self):
+        self.assertEqual(len(self.spans([highlight("00:10", "00:20"), highlight("00:25", "00:30")])), 2)
+
+    def test_single_long_clip_is_kept_whole(self):
+        self.assertEqual(self.spans([highlight("01:00", "03:00"), highlight("01:10", "01:20")]), [(58, 182)])
+
+    def test_bad_clips_are_skipped_not_fatal(self):
+        clips = [highlight("00:10", "00:20"), highlight("20.5s", "00:40"), highlight("00:50", "00:45"), highlight("11:00", "11:20")]
+        self.assertEqual(self.spans(clips), [(8, 22)])
+
+
+class FakeGemini:
+    def __init__(self, states=("ACTIVE",), responses=()):
+        self.states, self.responses, self.deleted = list(states), list(responses), []
+        self.files = SimpleNamespace(upload=self.upload, get=self.get, delete=lambda name: self.deleted.append(name))
+        self.models = SimpleNamespace(generate_content=self.generate)
+        self.calls = 0
+
+    def upload(self, file):
+        return SimpleNamespace(name="files/abc", state="PROCESSING")
+
+    def get(self, name):
+        state = self.states.pop(0)
+        if isinstance(state, BaseException):
+            raise state
+        return SimpleNamespace(name=name, state=state, error="bad video")
+
+    def generate(self, **_):
+        self.calls += 1
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
+
+
+def gemini_response(clips):
+    usage = SimpleNamespace(prompt_token_count=60000, candidates_token_count=500, total_token_count=60500)
+    return SimpleNamespace(parsed=clips, text=None, usage_metadata=usage)
+
+
+class GeminiTests(ClipperTestCase):
+    def setUp(self):
+        super().setUp()
+        stderr = contextlib.redirect_stderr(io.StringIO())
+        stderr.__enter__()
+        self.addCleanup(stderr.__exit__, None, None, None)
+
+    def test_transient_errors_are_retried(self):
+        errors = [APIError(code, {"error": {"message": "busy"}}) for code in (429, 503, 500, 504)]
+        client = FakeGemini(responses=[*errors, gemini_response([highlight("00:10", "00:20")])])
+        clips, usage = clipper.analyze_video_with_retry(client, None, "model", None)
+        self.assertEqual((client.calls, len(clips), usage["total_token_count"]), (5, 1, 60500))
+
+    def test_permanent_errors_are_not_retried(self):
+        client = FakeGemini(responses=[APIError(400, {"error": {"message": "bad request 429"}})])
+        with self.assertRaises(APIError):
+            clipper.analyze_video_with_retry(client, None, "model", None)
+        self.assertEqual(client.calls, 1)
+
+    def test_timeouts_and_dropped_connections_are_retried(self):
+        for error in (httpx.ReadTimeout("slow"), httpx.ConnectError("offline"), httpx.RemoteProtocolError("dropped")):
+            client = FakeGemini(responses=[error, gemini_response([])])
+            clipper.analyze_video_with_retry(client, None, "model", None)
+            self.assertEqual(client.calls, 2, error)
+
+    def test_repeated_timeouts_give_up_early_with_a_readable_error(self):
+        for error in (httpx.ReadTimeout("slow"), APIError(504, {"error": {"message": "deadline"}})):
+            client = FakeGemini(responses=[error] * 5)
+            with self.assertRaisesRegex(clipper.UsageError, "did not answer in time"):
+                clipper.analyze_video_with_retry(client, None, "model", None)
+            self.assertEqual(client.calls, 2, error)
+
+    def test_malformed_items_are_skipped_when_sdk_cannot_parse(self):
+        good = highlight("00:10", "00:20").model_dump()
+        response = SimpleNamespace(parsed=None, text=json.dumps([good, {**good, "hype_score": 99}, {}]), usage_metadata=None)
+        clips, usage = clipper.analyze_video_with_retry(FakeGemini(responses=[response]), None, "model", None)
+        self.assertEqual((len(clips), usage), (1, None))
+
+    def test_remote_file_is_deleted_when_processing_fails_or_is_interrupted(self):
+        for states in (["PROCESSING", "FAILED"], [KeyboardInterrupt()], [APIError(400, {})]):
+            client = FakeGemini(states=states)
+            with self.assertRaises(BaseException):
+                clipper.upload_and_wait_active(client, self.video)
+            self.assertEqual(client.deleted, ["files/abc"])
+
+
+class AutoModeTests(ClipperTestCase):
+    def setUp(self):
+        super().setUp()
+        self.patch("os.getenv", return_value="test-key")
+        self.out = self.tmp / "out"
+        self.report = self.out / "clips_report_auto.json"
+
+    def run_auto(self, clips, *args, **kwargs):
+        self.gemini = FakeGemini(responses=[gemini_response(clips)])
+        with mock.patch("clipper.genai.Client", return_value=self.gemini):
+            return self.cli(self.video, "--out-folder", self.out, "--sequential", *args, **kwargs)
+
+    def vertical_files(self):
+        return sorted(p.name for p in (self.out / "vertical").glob("*.mp4"))
+
+    def test_exports_all_presets_and_records_tokens(self):
+        code, *_ = self.run_auto([highlight("00:10", "00:20")])
+        self.assertEqual((code, len(self.vertical_files())), (0, 4))
+        report = json.loads(self.report.read_text())
+        self.assertEqual(report["token_usage"]["total_token_count"], 60500)
+        self.assertEqual(self.gemini.deleted, ["files/abc"])
+        self.assertEqual(list((self.tmp / "project" / "temp").iterdir()), [])
+
+    def test_gemini_client_gets_a_timeout_and_a_stall_cleans_up(self):
+        gemini = FakeGemini(responses=[httpx.ReadTimeout("slow")] * 2)
+        with mock.patch("clipper.genai.Client", return_value=gemini) as client:
+            code, _, err, _ = self.cli(self.video, "--out-folder", self.out, "--ai-timeout", "90")
+        self.assertEqual((code, client.call_args.kwargs["http_options"].timeout), (1, 90_000))
+        self.assertIn("Error: Gemini model", err)
+        self.assertEqual(gemini.deleted, ["files/abc"])
+        self.assertEqual(list((self.tmp / "project" / "temp").iterdir()), [])
+
+    def test_manual_run_keeps_the_auto_report(self):
+        self.run_auto([highlight("00:10", "00:20")])
+        before = self.report.read_text()
+        self.cli(self.video, "--clips", "0-", "--sequential", "--out-folder", self.out)
+        self.assertEqual(self.report.read_text(), before)
+        self.assertTrue((self.out / "clips_report_manual.json").is_file())
+
+    def test_analysis_survives_a_failed_export(self):
+        broken = FakeFFmpeg(fail=lambda cmd: "-filter_complex" in cmd)
+        with self.assertRaises(RuntimeError):
+            self.run_auto([highlight("00:10", "00:20")], ffmpeg=broken)
+        self.assertEqual(len(json.loads(self.report.read_text())["detected_clips"]), 1)
+
+    def test_from_report_reuses_settings_without_gemini(self):
+        self.run_auto([highlight("00:10", "00:20"), highlight("01:00", "01:10", score=5)], "--dry-run", "--pad", "1", "--crop-bars")
+        with mock.patch("clipper.genai.Client", side_effect=AssertionError("Gemini must not be called")):
+            code, *_ = self.cli("--from-report", self.report)
+            self.assertEqual((code, len(self.vertical_files())), (0, 4))
+            code, *_ = self.cli("--from-report", self.report, "--min-score", "5", "--format", "9x16-crop")
+        report = json.loads(self.report.read_text())
+        self.assertEqual((code, report["min_score"], report["pad_seconds"], report["crop_bars"]), (0, 5, 1.0, True))
+        self.assertEqual((len(report["detected_clips"]), len(report["exported_clips"])), (2, 2))
+        self.assertEqual(report["token_usage"]["total_token_count"], 60500)
+
+    def test_from_report_rejects_other_reports_and_moved_videos(self):
+        self.cli(self.video, "--clips", "0-5", "--out-folder", self.out)
+        code, _, err, _ = self.cli("--from-report", self.out / "clips_report_manual.json")
+        self.assertEqual(code, 1)
+        self.assertIn("needs a report from AI mode", err)
+
+        self.run_auto([highlight("00:10", "00:20")], "--dry-run")
+        moved = self.video.rename(self.tmp / "moved.mp4")
+        code, _, err, _ = self.cli("--from-report", self.report)
+        self.assertEqual(code, 1)
+        self.assertIn("Pass its current path", err)
+        self.assertEqual(self.cli(moved, "--from-report", self.report)[0], 0)
+
+
+class EncoderTests(ClipperTestCase):
+    NVENC = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p"]
+
+    def export(self, ffmpeg, platform, *args):
+        code, _, _, ffmpeg = self.cli(
+            self.video, "--clips", "0-5", "--sequential", "--out-folder", self.tmp / "out", *args, ffmpeg=ffmpeg, platform=platform
+        )
+        self.assertEqual(code, 0)
+        return [cmd[cmd.index("-c:v") + 1] for cmd in ffmpeg.commands]
+
+    def test_encoder_choice_per_machine(self):
+        for machine, platform, expected in (
+            ("rtx", "win32", "h264_nvenc"),
+            ("rtx", "linux", "h264_nvenc"),
+            ("cpu", "darwin", "libx264"),
+        ):
+            used = self.export(FakeFFmpeg(ENCODERS[machine]), platform, "--accurate")
+            self.assertEqual(used, [expected], (machine, platform))
+        self.assertEqual(self.export(FakeFFmpeg(), "win32", "--accurate", "--cpu-encode"), ["libx264"])
+
+    def test_nvenc_flags_are_unchanged(self):
+        self.assertEqual(clipper.build_video_encode_args("h264_nvenc"), self.NVENC)
+
+    def test_all_presets_share_one_decode(self):
+        ffmpeg = FakeFFmpeg()
+        self.export(ffmpeg, "win32", "--all-vertical")
+        (cmd,) = ffmpeg.commands
+        self.assertEqual((cmd.count("-i"), cmd.count("h264_nvenc")), (1, 4))
+
+    def test_single_pass_failure_falls_back_to_separate_gpu_exports(self):
+        ffmpeg = FakeFFmpeg(fail=lambda cmd: cmd.count("h264_nvenc") > 1)
+        self.assertEqual(self.export(ffmpeg, "win32", "--all-vertical"), ["h264_nvenc"] * 5)
+
+    def test_gpu_failure_falls_back_to_cpu(self):
+        ffmpeg = FakeFFmpeg(fail=lambda cmd: "h264_nvenc" in cmd)
+        self.assertEqual(self.export(ffmpeg, "win32", "--accurate"), ["h264_nvenc", "libx264"])
+
+
+class MergeAndSetupTests(ClipperTestCase):
+    def test_mixed_resolutions_are_fitted_only_when_needed(self):
+        other = self.make_source("raw/08.mp4")
+        args = ("--merge", self.video, other, "--out-folder", self.tmp / "out")
+        self.assertFalse(any("-vf" in cmd for cmd in self.cli(*args, "--accurate")[3].commands))
+
+        mixed = {"08.mp4": "1280x720"}
+        ffmpeg = self.cli(*args, "--accurate", ffmpeg=FakeFFmpeg(dims=mixed))[3]
+        encodes = [cmd for cmd in ffmpeg.commands if "-vf" in cmd]
+        self.assertEqual(len(encodes), 2)
+        self.assertTrue(all("scale=1920:1080" in cmd[cmd.index("-vf") + 1] for cmd in encodes))
+
+        code, _, err, _ = self.cli(*args, ffmpeg=FakeFFmpeg(dims=mixed))
+        self.assertEqual(code, 1)
+        self.assertIn("Add --accurate", err)
+
+    def test_missing_ffmpeg_is_a_readable_error(self):
+        self.patch("shutil.which", return_value=None)
+        code, _, err, _ = self.cli(self.video, "--clips", "0-5")
+        self.assertEqual(code, 1)
+        self.assertIn("ffmpeg and ffprobe not found on PATH", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
