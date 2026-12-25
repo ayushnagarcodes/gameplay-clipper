@@ -207,12 +207,15 @@ def get_video_duration(video_path: Path) -> float | None:
 
 
 def create_proxy_video(input_video: Path, proxy_path: Path) -> None:
-    """Stage 1: Build a lightweight 480p 2fps H.264/AAC mono proxy, trying CUDA decode first."""
+    """Stage 1: Build a lightweight 480p 1fps H.264/AAC mono proxy, trying CUDA decode first.
+
+    1 fps matches Gemini's default static video sampling rate, so extra frames would go unused.
+    """
     proxy_path.parent.mkdir(parents=True, exist_ok=True)
 
     common_output_args = [
         "-vf",
-        "scale=-2:480,fps=2",
+        "scale=-2:480,fps=1",
         "-c:v",
         "libx264",
         "-preset",
@@ -233,7 +236,7 @@ def create_proxy_video(input_video: Path, proxy_path: Path) -> None:
     ]
 
     cuda_cmd = ["ffmpeg", "-y", "-hwaccel", "cuda", "-i", str(input_video), *common_output_args]
-    print("[Stage 1/4] Creating 480p 2fps proxy (trying CUDA hwaccel)...", file=sys.stderr)
+    print("[Stage 1/4] Creating 480p 1fps proxy (trying CUDA hwaccel)...", file=sys.stderr)
     cuda_res = subprocess.run(cuda_cmd, capture_output=True, text=True)
     if cuda_res.returncode == 0 and proxy_path.exists() and proxy_path.stat().st_size > 0:
         size_mb = proxy_path.stat().st_size / (1024 * 1024)
@@ -664,6 +667,66 @@ def build_vertical_filter(output_format: str, pre_crop: str | None = None) -> st
     )
 
 
+def build_all_vertical_filter(pre_crop: str | None = None) -> str:
+    """Return one filtergraph that renders every VERTICAL_FORMATS preset as [v0], [v1], ...
+
+    The source is decoded once and the blurred background is rendered once, then shared.
+    """
+    blur_ids = [i for i, fmt in enumerate(VERTICAL_FORMATS) if fmt in BLUR_FOREGROUND_FILTERS]
+    source_pads = "".join(f"[s{i}]" for i in range(len(VERTICAL_FORMATS)))
+    background_pads = "".join(f"[bg{i}]" for i in blur_ids)
+    graphs = [
+        f"[0:v:0]{f'{pre_crop},' if pre_crop else ''}split={len(VERTICAL_FORMATS) + 1}{source_pads}[bg]",
+        f"[bg]{BLUR_BACKGROUND_FILTER},split={len(blur_ids)}{background_pads}",
+    ]
+    for i, fmt in enumerate(VERTICAL_FORMATS):
+        if fmt in BLUR_FOREGROUND_FILTERS:
+            graphs.append(f"[s{i}]{BLUR_FOREGROUND_FILTERS[fmt]}[fg{i}]")
+            graphs.append(f"[bg{i}][fg{i}]{BLUR_OVERLAY_FILTER}[v{i}]")
+        else:
+            graphs.append(f"[s{i}]{FULL_CROP_FILTER}[v{i}]")
+    return ";".join(graphs)
+
+
+def export_all_presets(
+    input_video: Path,
+    start_ts: str,
+    clip_duration: str,
+    out_paths: list[Path],
+    pre_crop: str | None,
+    encoder: str,
+) -> bool:
+    """Export every vertical preset from one decode. Returns False if FFmpeg fails.
+
+    This opens one encoder session per preset at the same time, so callers must be ready to
+    fall back to separate exports on GPUs/drivers that allow fewer concurrent sessions.
+    """
+    cmd = [
+        "ffmpeg", "-y", "-hide_banner",
+        "-ss", start_ts,
+        "-i", str(input_video),
+        "-filter_complex", build_all_vertical_filter(pre_crop=pre_crop),
+    ]
+    for i, out_path in enumerate(out_paths):
+        cmd += [
+            "-map", f"[v{i}]",
+            "-map", "0:a?",
+            "-t", clip_duration,
+            *build_video_encode_args(encoder),
+            "-c:a", "aac",
+            "-ar", "48000",
+            "-ac", "2",
+            "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(out_path),
+        ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        detail = (res.stderr.strip().splitlines() or ["no FFmpeg output"])[-1]
+        print(f"[FFmpeg] Single-pass {encoder} export failed: {detail}", file=sys.stderr)
+    return res.returncode == 0
+
+
 def is_nvenc_available() -> bool:
     """Return True if FFmpeg reports h264_nvenc encoder support."""
     res = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True)
@@ -1000,41 +1063,51 @@ def cut_segments(
                     print(f"[Stage 4/4] No black bars detected for clip {idx:02d}; keeping full frame.", file=sys.stderr)
 
             outputs = {fmt: _output_path(idx, seg, fmt) for fmt in target_formats}
+            exported_together = all_vertical and export_all_presets(
+                input_video, start_ts, clip_duration, list(outputs.values()), pre_crop, encoder
+            )
+            if all_vertical and not exported_together:
+                print(
+                    f"[FFmpeg] Exporting clip {idx:02d} presets one at a time instead...",
+                    file=sys.stderr,
+                )
+
             for fmt, out_path in outputs.items():
-                filter_expr = f"{build_vertical_filter(fmt, pre_crop=pre_crop)}[v]"
+                if not exported_together:
+                    filter_expr = f"{build_vertical_filter(fmt, pre_crop=pre_crop)}[v]"
 
-                def _build_vert(enc: str, _filt=filter_expr, _out=out_path) -> list[str]:
-                    return [
-                        "ffmpeg",
-                        "-y",
-                        "-hide_banner",
-                        "-ss",
-                        start_ts,
-                        "-i",
-                        str(input_video),
-                        "-t",
-                        clip_duration,
-                        "-filter_complex",
-                        _filt,
-                        "-map",
-                        "[v]",
-                        "-map",
-                        "0:a?",
-                        *build_video_encode_args(enc),
-                        "-c:a",
-                        "aac",
-                        "-ar",
-                        "48000",
-                        "-ac",
-                        "2",
-                        "-b:a",
-                        "192k",
-                        "-movflags",
-                        "+faststart",
-                        str(_out),
-                    ]
+                    def _build_vert(enc: str, _filt=filter_expr, _out=out_path) -> list[str]:
+                        return [
+                            "ffmpeg",
+                            "-y",
+                            "-hide_banner",
+                            "-ss",
+                            start_ts,
+                            "-i",
+                            str(input_video),
+                            "-t",
+                            clip_duration,
+                            "-filter_complex",
+                            _filt,
+                            "-map",
+                            "[v]",
+                            "-map",
+                            "0:a?",
+                            *build_video_encode_args(enc),
+                            "-c:a",
+                            "aac",
+                            "-ar",
+                            "48000",
+                            "-ac",
+                            "2",
+                            "-b:a",
+                            "192k",
+                            "-movflags",
+                            "+faststart",
+                            str(_out),
+                        ]
 
-                run_ffmpeg_encode(_build_vert, encoder=encoder, label=out_path.name)
+                    run_ffmpeg_encode(_build_vert, encoder=encoder, label=out_path.name)
                 print(
                     f"[Stage 4/4] Saved {out_path.name} ({format_mmss(seg.start_sec)} -> {format_mmss(seg.end_sec)})",
                     file=sys.stderr,

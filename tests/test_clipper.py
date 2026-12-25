@@ -316,6 +316,16 @@ class EncoderTests(ClipperTestCase):
     def test_nvenc_flags_are_unchanged(self):
         self.assertEqual(clipper.build_video_encode_args("h264_nvenc"), self.NVENC)
 
+    def test_all_presets_share_one_decode(self):
+        ffmpeg = FakeFFmpeg()
+        self.export(ffmpeg, "win32", "--all-vertical")
+        (cmd,) = ffmpeg.commands
+        self.assertEqual((cmd.count("-i"), cmd.count("h264_nvenc")), (1, 4))
+
+    def test_single_pass_failure_falls_back_to_separate_gpu_exports(self):
+        ffmpeg = FakeFFmpeg(fail=lambda cmd: cmd.count("h264_nvenc") > 1)
+        self.assertEqual(self.export(ffmpeg, "win32", "--all-vertical"), ["h264_nvenc"] * 5)
+
     def test_gpu_failure_falls_back_to_cpu(self):
         ffmpeg = FakeFFmpeg(fail=lambda cmd: "h264_nvenc" in cmd)
         self.assertEqual(self.export(ffmpeg, "win32", "--accurate"), ["h264_nvenc", "libx264"])
