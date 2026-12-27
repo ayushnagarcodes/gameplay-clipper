@@ -269,7 +269,8 @@ class AutoModeTests(ClipperTestCase):
         return sorted(p.name for p in (self.out / "vertical").glob("*.mp4"))
 
     def test_exports_all_presets_and_records_tokens(self):
-        code, *_ = self.run_auto([highlight("00:10", "00:20")])
+        ffmpeg = FakeFFmpeg(dims={"07.mp4": "3840x2160"})
+        code, *_ = self.run_auto([highlight("00:10", "00:20")], ffmpeg=ffmpeg)
         self.assertEqual((code, len(self.vertical_files())), (0, 4))
         report = json.loads(self.report.read_text())
         self.assertEqual(report["token_usage"]["total_token_count"], 60500)
@@ -302,7 +303,7 @@ class AutoModeTests(ClipperTestCase):
         self.run_auto([highlight("00:10", "00:20"), highlight("01:00", "01:10", score=5)], "--dry-run", "--pad", "1", "--crop-bars")
         with mock.patch("clipper.genai.Client", side_effect=AssertionError("Gemini must not be called")):
             code, *_ = self.cli("--from-report", self.report)
-            self.assertEqual((code, len(self.vertical_files())), (0, 4))
+            self.assertEqual((code, self.vertical_files()), (0, ["01_9x16-1x1-blur.mp4", "01_9x16-blur.mp4"]))
             code, *_ = self.cli("--from-report", self.report, "--min-score", "5", "--format", "9x16-crop")
         report = json.loads(self.report.read_text())
         self.assertEqual((code, report["min_score"], report["pad_seconds"], report["crop_bars"]), (0, 5, 1.0, True))
@@ -358,7 +359,34 @@ class BlackBarTests(ClipperTestCase):
         )
 
 
+class VerticalPresetTests(ClipperTestCase):
+    CROP, TALL, SQUARE, WIDE = "9x16-crop", "9x16-4x5-blur", "9x16-1x1-blur", "9x16-blur"
+
+    def test_presets_that_would_look_the_same_are_skipped(self):
+        everything = {self.CROP, self.TALL, self.SQUARE, self.WIDE}
+        for size, expected in (
+            ((1920, 802), {self.SQUARE, self.WIDE}),  # 1080p with black bars removed
+            ((1920, 1080), {self.SQUARE, self.WIDE}),
+            ((2560, 1200), {self.TALL, self.SQUARE, self.WIDE}),
+            ((2560, 1440), everything),
+            ((3840, 2160), everything),
+            (None, everything),
+        ):
+            self.assertEqual(set(clipper.distinct_presets(size)), expected, size)
+
+    def test_a_preset_asked_for_by_name_is_always_exported(self):
+        out = self.tmp / "out"
+        code, *_ = self.cli(self.video, "--clips", "0-5", "--sequential", "--format", self.CROP, "--out-folder", out)
+        self.assertEqual((code, [p.name for p in (out / "vertical").iterdir()]), (0, ["01_9x16-crop.mp4"]))
+
+    def test_the_picture_is_never_enlarged(self):
+        # "increase" covers a box that is never larger than the source, so the scale is at most 1.
+        for fmt in clipper.VERTICAL_FORMATS:
+            self.assertRegex(clipper.foreground_filter(fmt), r"^scale='min\(iw,1080\)':'min\(ih,\d+\)':force", fmt)
+
+
 class EncoderTests(ClipperTestCase):
+    UHD = {"07.mp4": "3840x2160"}  # Tall enough for all 4 presets to differ.
     NVENC = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p"]
 
     def export(self, ffmpeg, platform, *args):
@@ -384,13 +412,13 @@ class EncoderTests(ClipperTestCase):
         self.assertEqual(clipper.build_video_encode_args("h264_nvenc"), self.NVENC)
 
     def test_all_presets_share_one_decode(self):
-        ffmpeg = FakeFFmpeg()
+        ffmpeg = FakeFFmpeg(dims=self.UHD)
         self.export(ffmpeg, "win32", "--all-vertical")
         (cmd,) = ffmpeg.commands
         self.assertEqual((cmd.count("-i"), cmd.count("h264_nvenc")), (1, 4))
 
     def test_single_pass_failure_falls_back_to_separate_gpu_exports(self):
-        ffmpeg = FakeFFmpeg(fail=lambda cmd: cmd.count("h264_nvenc") > 1)
+        ffmpeg = FakeFFmpeg(fail=lambda cmd: cmd.count("h264_nvenc") > 1, dims=self.UHD)
         self.assertEqual(self.export(ffmpeg, "win32", "--all-vertical"), ["h264_nvenc"] * 5)
 
     def test_gpu_failure_falls_back_to_cpu(self):
@@ -502,7 +530,7 @@ class FindThumbnailTests(ClipperTestCase):
         for args, crop, size in (
             (["v02-03"], "crop=1080:1080:420:0", "1080:1920"),
             (["v02-03.jpg@1"], "crop=1080:1080:840:0", "1080:1920"),
-            (["v02-03@0", "--format", "original"], "crop=1920:1080:0:0", "1920:1080"),
+            (["v02-03@0", "--format", "original"], "crop=1920:1080:0:0", "min(1920,iw)"),
         ):
             code, _, _, ffmpeg = self.find("--pick", *args)
             graph = ffmpeg.commands[-1][ffmpeg.commands[-1].index("-vf") + 1]

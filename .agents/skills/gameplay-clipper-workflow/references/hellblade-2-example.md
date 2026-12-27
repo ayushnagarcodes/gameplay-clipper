@@ -38,18 +38,18 @@ Source: [IGN Senua's Saga: Hellblade 2 Walkthrough](https://www.ign.com/wikis/se
 
 | Source # | Instruction | Mode & Output |
 | --- | --- | --- |
-| `01` | `auto` *(already had 4 16:9 cuts)* | Convert existing 4 cuts → all 4 vertical presets (`--crop-bars`) in `vertical/`, then delete those 4 intermediate 16:9 MP4s |
+| `01` | `auto` *(already had 4 16:9 cuts)* | Convert existing 4 cuts → every vertical preset (`--crop-bars`) in `vertical/`, then delete those 4 intermediate 16:9 MP4s |
 | `02` | `till 8:15` | Manual cut `00:00-08:15` (`--accurate`) → `horizontal/01.mp4` |
 | `03` | `6:39 to 9:55` | Manual cut `06:39-09:55` (`--accurate`) → `horizontal/01.mp4` |
 | `04` + `05` | `04 full & 05 till 1:22 -> merge` | `--merge` (`--accurate`) → `04-05 - .../horizontal/01.mp4` |
 | `06` | `2:52 to end` | Manual cut `02:52-end` (`--accurate`) → `horizontal/01.mp4` |
-| `07` | `auto` | AI detect → all 4 vertical presets (`--crop-bars`) in `vertical/` (no 16:9 kept) |
+| `07` | `auto` | AI detect → every vertical preset (`--crop-bars`) in `vertical/` (no 16:9 kept) |
 | `08` | `0:01 to end` | Manual cut `00:01-end` (`--accurate`) → `horizontal/01.mp4` |
 | `09` | `0:22 to 9:45` | Manual cut `00:22-09:45` (`--accurate`) → `horizontal/01.mp4` |
 | `10` | `4:42 to end` | Manual cut `04:42-end` (`--accurate`) → `horizontal/01.mp4` |
 | `11` | `full` (16:9) + `auto` (vertical) | Full lossless copy → `horizontal/01.mp4` **AND** AI detect → `vertical/` (no 16:9 AI cuts kept) |
 | `12` + `13` + `14` | `12: 2:40-9:42`, `13: 0:35-end`, `14: start-2:02` → merge | `--merge` (`--accurate`) → `12-14 - .../horizontal/01.mp4` |
-| `15` | `auto` | AI detect → all 4 vertical presets (`--crop-bars`) in `vertical/` (no 16:9 kept) |
+| `15` | `auto` | AI detect → every vertical preset (`--crop-bars`) in `vertical/` (no 16:9 kept) |
 | `16` + `17` + `18` | `16 full`, `17 full`, `18: start-2:46` → merge | `--merge` (`--accurate`) → `16-18 - .../horizontal/01.mp4` |
 
 ## Session Output & Real-World Metrics

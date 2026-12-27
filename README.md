@@ -48,11 +48,11 @@ Clip the videos in C:\Videos\Hellblade II
   1. **Fast Proxy (`temp/`):** Transcodes a lightweight 480p, 1 fps H.264 + 64k mono AAC proxy using CUDA hardware decoding (`-hwaccel cuda`) with automatic CPU fallback (macOS decodes on the CPU, which is faster there).
   2. **Upload & Poll:** Uploads the proxy to the Gemini Files API and polls until `ACTIVE`.
   3. **Structured Analysis:** Analyzes visual HUD/combat peaks and in-game audio cues with Pydantic-validated JSON output and exponential backoff on HTTP 429 rate limits, transient 5xx errors, and dropped or timed-out requests. Malformed clips are skipped with a warning.
-  4. **Vertical Export & Cleanup:** Filters by `--min-score`, merges nearby/overlapping segments within 3s (never into a clip longer than `--max-clip-len`), pads timestamps, exports **all 4 vertical `1080×1920` presets** directly into `vertical/` (no intermediate 16:9 AI highlight files kept), writes `clips_report_auto.json` (with Gemini token counts), and deletes both local proxies and remote Gemini files in a `finally` block.
+  4. **Vertical Export & Cleanup:** Filters by `--min-score`, merges nearby/overlapping segments within 3s (never into a clip longer than `--max-clip-len`), pads timestamps, exports **every distinct vertical `1080×1920` preset** (up to 4) directly into `vertical/` (no intermediate 16:9 AI highlight files kept), writes `clips_report_auto.json` (with Gemini token counts), and deletes both local proxies and remote Gemini files in a `finally` block.
 - **Manual Time-Range Clipping (`--clips`):** Cut user-specified `A1-A2`, `B1-B2` timestamps directly with FFmpeg into `horizontal/`—skipping proxy generation, Gemini uploads, and API calls completely.
 - **Re-Export Without Gemini (`--from-report`):** Change the score threshold, padding, clip length, or format of a previous AI run from its saved report, with no upload and no tokens.
 - **Multi-File Trim & Merge (`--merge`):** Combine 2+ videos (each full or trimmed via `FILE@START-END`, `FILE@START-`, `FILE@-END`) into one seamless horizontal `16:9` MP4 inside `horizontal/`.
-- **Opt-In Vertical Export & Auto Black-Bar Cropping (`--format`, `--all-vertical`, `--crop-bars`):** Generate `1080×1920` H.264/AAC vertical clips for YouTube Shorts & Instagram Reels with optional automatic removal of baked-in letterbox/pillarbox black bars (via FFmpeg `cropdetect`) before applying blur/crop layouts. Exporting all 4 presets decodes the source once and falls back to one export per preset if the GPU can't run them together.
+- **Opt-In Vertical Export & Auto Black-Bar Cropping (`--format`, `--all-vertical`, `--crop-bars`):** Generate `1080×1920` H.264/AAC vertical clips for YouTube Shorts & Instagram Reels with optional automatic removal of baked-in letterbox/pillarbox black bars (via FFmpeg `cropdetect`) before applying blur/crop layouts. The picture is never enlarged. Exporting several presets decodes the source once and falls back to one export per preset if the GPU can't run them together.
 - **GPU-Accelerated Frame-Exact Cuts (`--accurate`):** Uses `h264_nvenc` on NVIDIA GPUs or `h264_videotoolbox` on macOS (with automatic `libx264` CPU fallback) for fast frame-exact trims, merges, and vertical encodes.
 - **Thumbnails (`--find-thumbnails`):** Shortlists sharp, well-lit frames from the raw recording. Your coding agent or Gemini picks the best, and they are saved without black bars, cropped around the action. Use `--thumbnail` to save one exact frame.
 - **Cross-Agent Workflow Skill (`AGENTS.md` + `.agents/skills/`):** Ships a full reusable skill bundle covering source-file safety guardrails, session-start metadata and thumbnail opt-in checks, `horizontal/` & `vertical/` folder structure, and research-backed YouTube/Instagram title & metadata generation.
@@ -109,7 +109,7 @@ The analysis is saved to `clips_report_auto.json` before anything is cut, even w
 
 Settings you don't pass (`--min-score`, `--pad`, `--merge-gap`, `--max-clip-len`, `--format`, `--crop-bars`, `--sequential`) are taken from the report. Pass the video path as well if the recording has moved. Files from an earlier export are never deleted; leftovers are listed.
 
-Or detect and export in one go: all 4 vertical presets into `<out-folder>/vertical/` (removing cinemascope black bars automatically, leaving zero 16:9 AI highlight files behind):
+Or detect and export in one go: the vertical presets into `<out-folder>/vertical/` (removing cinemascope black bars automatically, leaving zero 16:9 AI highlight files behind):
 
 ```powershell
 .\.venv\Scripts\python.exe clipper.py "C:\path\to\replay.mp4" --game "Senua's Saga: Hellblade II" --crop-bars --sequential --out-folder "C:\path\to\output\07 - Boss Fight"
@@ -140,15 +140,27 @@ Parts with different resolutions are fitted to the first part's size, which requ
 
 ### 4. Vertical Presets & Auto Black-Bar Cropping
 
-AI auto-clip mode exports all 4 presets below into `vertical/` by default (pass `--format <preset>` to export only one, or `--format original` if you explicitly want 16:9):
+AI auto-clip mode exports the vertical presets below into `vertical/` by default (pass `--format <preset>` to export only one, or `--format original` if you explicitly want 16:9):
 
 | `--format` Preset | Layout (all output `1080×1920`) | Best For |
 | --- | --- | --- |
 | `original` *(manual/merge default)* | Unchanged `16:9` aspect ratio | Standard YouTube videos and compilations |
-| `9x16-crop` | Full-screen center crop | Fast FPS action and tightly centered duels |
-| `9x16-4x5-blur` | Centered `4:5` crop over blurred background | Close-quarters third-person combat |
-| `9x16-1x1-blur` | Centered `1:1` square crop over blurred background | Balanced framing for cinematic third-person games |
+| `9x16-crop` | Center crop, up to full screen (`1080×1920`) | Fast FPS action and tightly centered duels |
+| `9x16-4x5-blur` | Center crop, up to `1080×1350`, over blurred background | Close-quarters third-person combat |
+| `9x16-1x1-blur` | Center crop, up to `1080×1080`, over blurred background | Balanced framing for cinematic third-person games |
 | `9x16-blur` | Full wide frame over blurred background | Vistas, cutscenes, and wide set-pieces |
+
+**The picture is never enlarged**, because that only makes it softer. If the recording is not tall enough to fill a preset, it keeps its own height and the blurred background fills the rest. When that makes two presets look the same, only one is exported:
+
+| Recording | Picture height | Exported by default |
+| --- | --- | --- |
+| 1080p with black bars (*Hellblade II*) | `802` | `9x16-1x1-blur`, `9x16-blur` |
+| 1080p | `1080` | `9x16-1x1-blur`, `9x16-blur` |
+| 1440p with the same black bars | about `1070` | `9x16-1x1-blur`, `9x16-blur` |
+| 1440p | `1440` | All 4 (`9x16-crop` fills three quarters of the screen) |
+| 4K, with or without black bars | `1604` to `2160` | All 4 |
+
+To fill more of the screen, run the game and record it at a higher resolution.
 
 Add `--crop-bars` when a game has baked-in black bars (e.g., `2.39:1` cinemascope letterboxing like *Hellblade II*). It strips the bars **before** building the foreground crop and blurred background. Detection samples 21 points across the whole recording with `cropdetect`, so dark scenes, fades, and brief subtitles don't skew it. Clips that fill the frame, such as full-screen cutscenes, are left uncropped. It is ignored for `--format original`.
 
@@ -176,7 +188,7 @@ To choose frames yourself, name them with `--pick`. The number after `@` is wher
 .\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\path\to\output\07 - Boss Fight\clips_report_auto.json" --pick v01-02 v02-08@0.45
 ```
 
-Horizontal clips get a 1920x1080 image and vertical clips a 1080x1920 cover. For a merged video, pass the merged file instead of a report. To search one moment, pass `"FILE@07:46-07:48"`.
+Horizontal clips get a 16:9 image, up to 1920x1080, and vertical clips a 1080x1920 cover. As with clips, the picture is never enlarged. For a merged video, pass the merged file instead of a report. To search one moment, pass `"FILE@07:46-07:48"`.
 
 #### One exact frame (`--thumbnail`)
 
@@ -222,7 +234,7 @@ See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gamep
 | `--accurate` | `False` | Frame-exact re-encode (`h264_nvenc`, or `h264_videotoolbox` on macOS, w/ `libx264` CPU fallback + AAC) |
 | `--cpu-encode` | `False` | Force `libx264` CPU encoding instead of the GPU encoder |
 | `--format` | `all-vertical` (AI) / `original` (manual/merge) | Single aspect-ratio preset (`original`, `9x16-crop`, `9x16-blur`, `9x16-4x5-blur`, `9x16-1x1-blur`) |
-| `--all-vertical` | `False` (auto-on in AI mode) | Export all 4 vertical presets into `vertical/` (no 16:9 kept) |
+| `--all-vertical` | `False` (auto-on in AI mode) | Export every vertical preset that looks different for this recording (up to 4) into `vertical/` (no 16:9 kept) |
 | `--crop-bars` | `False` | Auto-detect and crop baked-in black letterbox/pillarbox bars before vertical formatting (`--no-crop-bars` turns off a setting saved in a report) |
 | `--sequential` | `False` | Sequential numeric filenames (`01.mp4` / `01_<preset>.mp4`; `--no-sequential` turns off a setting saved in a report) |
 | `--start-index` | `1` | Starting sequence number for clip filenames |
