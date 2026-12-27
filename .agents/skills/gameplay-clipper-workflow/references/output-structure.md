@@ -49,7 +49,7 @@ Defines the exact folder hierarchy, filename conventions, intermediate cleanup r
 - **Source file safety:** Raw source recordings are strictly read-only. Only output subfolders use researched titles.
 - **Sequential clip filenames:**
   - Inside `horizontal/`: `01.mp4`, `02.mp4`, ... (no slug, no score tag).
-  - Inside `vertical/`: `01_<preset>.mp4`, `02_<preset>.mp4`, ... where `<preset>` is `9x16-crop`, `9x16-4x5-blur`, `9x16-1x1-blur`, or `9x16-blur`.
+  - Inside `vertical/`: `01_<preset>.mp4`, `02_<preset>.mp4`, ... where `<preset>` is `9x16-crop`, `9x16-4x5-blur`, `9x16-1x1-blur`, or `9x16-blur`. Presets that would look the same are not exported, so a 1080p recording gives only `9x16-1x1-blur` and `9x16-blur`.
 - **Single `metadata.md` per video subfolder:** All clip metadata for that video folder lives in one file: `<video-folder>/metadata.md`.
 - **Thumbnails (opt-in):** Up to 3 per clip in `thumbnails/`, named by clip and candidate: `h01-04.jpg` is candidate 4 of horizontal clip 01, `v01-07.jpg` is candidate 7 of vertical clip 01, and `t07m46s-05.jpg` came from a search around 07:46. `--thumbnail` saves `01.jpg` or `01_<preset>.jpg`. The shortlist in `thumbnails/candidates/` can be deleted once the user has chosen.
 - **Older folders** may still have a `metadata.txt`. Leave it as is unless the user asks to convert it.
@@ -126,9 +126,9 @@ Write real Markdown so the file previews cleanly. Two rules:
 
 - **Source:** <original source filename>
 - **Chapter / arc:** <Chapter # and official name>
-- **Format:** Vertical 9:16 (1080x1920), 4 presets per clip in `vertical/`
+- **Format:** Vertical 9:16 (1080x1920), <number> presets per clip in `vertical/`
 
-> Pick your preferred preset (start with `9x16-1x1-blur` or `9x16-4x5-blur`) and delete the unused variants if desired.
+> Pick your preferred preset (start with `9x16-1x1-blur`) and delete the unused variants if desired.
 
 ## Clip 01
 

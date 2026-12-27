@@ -18,7 +18,7 @@ At the start of a new clipping session, always ask/confirm:
 1. List all files in the source folder (sorted numerically/alphabetically) and map each serial number (`01`, `02`, ...) to its exact filename.
 2. Check if any output folders already exist (resume work instead of re-running completed AI detections unless asked). If a folder has a `clips_report_auto.json`, continue with `--from-report` (template G), including after a failed export or a `--dry-run`.
 3. Classify every instruction:
-   - `auto` / `auto clip` / `ai clip` → AI highlight detection → **vertical-only** (all 4 presets in `vertical/`, **no 16:9 kept**).
+   - `auto` / `auto clip` / `ai clip` → AI highlight detection → **vertical-only** (every distinct preset in `vertical/`, **no 16:9 kept**).
    - `till MM:SS` → manual cut `00:00-MM:SS` with `--accurate`.
    - `MM:SS to MM:SS` → manual cut `MM:SS-MM:SS` with `--accurate`.
    - `MM:SS to end` → manual cut `MM:SS-` with `--accurate`.
@@ -49,7 +49,7 @@ ffmpeg -hide_banner -ss 00:05:30 -i "source.mp4" -frames:v 10 -vf "cropdetect=li
 
 Run from the repository root with `.venv\Scripts\python.exe` (macOS: `.venv/bin/python`, `\` instead of a backtick for line continuation).
 
-### A. AI Auto-Clip (vertical-only, all 4 presets, no 16:9 kept)
+### A. AI Auto-Clip (vertical-only, every distinct preset, no 16:9 kept)
 
 ```powershell
 .\.venv\Scripts\python.exe clipper.py "C:\source\07 - Fight.mp4" `
@@ -59,7 +59,7 @@ Run from the repository root with `.venv\Scripts\python.exe` (macOS: `.venv/bin/
   --out-folder "C:\output\Senua's Saga Hellblade II\07 - Researched Title"
 ```
 
-*(AI mode defaults to `--all-vertical`, saving `01_9x16-crop.mp4`, `01_9x16-blur.mp4`, `01_9x16-4x5-blur.mp4`, `01_9x16-1x1-blur.mp4`, ... inside `vertical/` and keeping zero 16:9 AI highlight files.)*
+*(AI mode defaults to `--all-vertical`, saving `01_9x16-1x1-blur.mp4`, `01_9x16-blur.mp4`, ... inside `vertical/` and keeping zero 16:9 AI highlight files. Taller recordings, such as 4K, also get `9x16-4x5-blur` and `9x16-crop`.)*
 
 If Gemini does not answer, the run stops after two `--ai-timeout` waits (default `300`s each) and cleans up after itself. Retry later or with another `--model` instead of killing the process, which would leave the uploaded proxy behind.
 
@@ -78,7 +78,7 @@ When resuming a folder where 16:9 AI cuts were previously exported:
   --out-folder "C:\output\...\01 - Researched Title"
 ```
 
-After verifying all 4 vertical files exist and pass `ffprobe`, remove the old **intermediate output** 16:9 highlight MP4s (never delete raw source files!).
+After verifying the vertical files exist and pass `ffprobe`, remove the old **intermediate output** 16:9 highlight MP4s (never delete raw source files!).
 
 ### C. Manual Horizontal Cut (frame-exact `--accurate` via GPU)
 
@@ -159,13 +159,13 @@ For a merged video, pass the merged file instead: `--find-thumbnails "...\horizo
 .\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\output\...\07 - Researched Title\clips_report_auto.json" --pick v01-02 v02-08@0.45
 ```
 
-This removes black bars, crops around the action, lifts dark frames, and saves `thumbnails/v02-08.jpg`. Horizontal clips get 1920x1080. Vertical clips get a 1080x1920 cover in the `9x16-1x1-blur` layout; add `--format 9x16-4x5-blur` or another preset to change it. A `t` candidate is 16:9 unless you pass `--format`.
+This removes black bars, crops around the action, lifts dark frames, and saves `thumbnails/v02-08.jpg`. Horizontal clips get a 16:9 image, up to 1920x1080 and never enlarged. Vertical clips get a 1080x1920 cover in the `9x16-1x1-blur` layout; add `--format 9x16-4x5-blur` or another preset to change it. A `t` candidate is 16:9 unless you pass `--format`.
 
 **6. Open the finished images** and check the crop did not cut off the action. If it did, change the position and pick again. Then embed them in `metadata.md` and let the user choose.
 
 `thumbnails/candidates/` is only working material. Offer to delete it once the user has chosen.
 
-**One exact frame:** when the user names the moment, use `--thumbnail "<clip>@<time>"` instead. The time is inside the exported clip, and `01_*.mp4` saves it for all 4 presets. It saves the frame as it is, bars included.
+**One exact frame:** when the user names the moment, use `--thumbnail "<clip>@<time>"` instead. The time is inside the exported clip, and `01_*.mp4` saves it for every preset. It saves the frame as it is, bars included.
 
 ## Stage 6: Verification & Metadata Delivery
 

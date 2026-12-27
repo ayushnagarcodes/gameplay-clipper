@@ -35,8 +35,8 @@ Research-backed rules for posting vertical gameplay clips (`1080×1920`) to Inst
 
 - **Choose the best preset per clip** from `vertical/`:
   - `9x16-1x1-blur` — Balanced sweet spot for third-person cinematic combat (keeps wide action visible without tiny gameplay).
-  - `9x16-4x5-blur` — Larger foreground action for tight close-quarters fights.
-  - `9x16-crop` — Full-bleed vertical for tightly centered 1v1 moments or FPS gunfights.
+  - `9x16-4x5-blur` — Larger foreground action for tight close-quarters fights (needs a recording taller than 1080p).
+  - `9x16-crop` — Up to full-bleed vertical for tightly centered 1v1 moments or FPS gunfights (only 4K without black bars fills the screen).
   - `9x16-blur` — Full wide shot for sweeping vistas and atmospheric reveals.
 - **UI safe zones:** Keep the focal point away from the **bottom ~25%** (caption/audio strip) and **right ~15%** (action icons).
 - **Cover image** (if the user opted in to thumbnails, the covers in `thumbnails/`)**:** Choose a sharp, high-contrast action frame that stays centered inside the **1:1 / 4:5 profile grid crop**.

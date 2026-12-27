@@ -35,11 +35,12 @@ VERTICAL_FORMATS = (
 )
 OUTPUT_FORMATS = ("original", *VERTICAL_FORMATS)
 
-FULL_CROP_FILTER = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1"
-BLUR_FOREGROUND_FILTERS = {
-    "9x16-blur": "scale=1080:1920:force_original_aspect_ratio=decrease",
-    "9x16-4x5-blur": "scale=1080:1350:force_original_aspect_ratio=increase,crop=1080:1350",
-    "9x16-1x1-blur": "scale=1080:1080:force_original_aspect_ratio=increase,crop=1080:1080",
+# Largest picture each cropped preset shows on the 1080x1920 canvas. The picture is never enlarged to
+# reach it: a recording with less height keeps its own, and the blurred background fills the rest.
+CROPPED_PRESET_SIZES = {
+    "9x16-crop": (1080, 1920),
+    "9x16-4x5-blur": (1080, 1350),
+    "9x16-1x1-blur": (1080, 1080),
 }
 BLUR_BACKGROUND_FILTER = (
     "scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
@@ -62,14 +63,6 @@ THUMBNAIL_ROUNDS = 3
 THUMBNAIL_KEEP = 3
 THUMBNAIL_MIN_SCORE = 7
 THUMBNAIL_VERTICAL_FORMAT = "9x16-1x1-blur"
-# Shape of the part of the frame each format shows. None keeps the whole frame.
-THUMBNAIL_ASPECTS = {
-    "original": 16 / 9,
-    "9x16-crop": 9 / 16,
-    "9x16-4x5-blur": 4 / 5,
-    "9x16-1x1-blur": 1.0,
-    "9x16-blur": None,
-}
 
 RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_TIMEOUT_ATTEMPTS = 2
@@ -761,39 +754,62 @@ class BlackBars:
         return "crop={}:{}:{}:{}".format(*box) if self._is_real(box) else None
 
 
+def foreground_filter(output_format: str) -> str:
+    """Return the filter that sizes a preset's sharp picture. It can shrink the source, never enlarge it."""
+    if output_format == "9x16-blur":
+        return "scale='min(iw,1080)':'min(ih,1920)':force_original_aspect_ratio=decrease"
+    if output_format not in CROPPED_PRESET_SIZES:
+        raise ValueError(f"Unsupported vertical output format: {output_format!r}")
+    width, height = CROPPED_PRESET_SIZES[output_format]
+    box = f"'min(iw,{width})':'min(ih,{height})'"
+    return f"scale={box}:force_original_aspect_ratio=increase,crop={box}"
+
+
+def distinct_presets(source_size: tuple[int, int] | None) -> list[str]:
+    """Return the vertical presets worth exporting for a picture of this size.
+
+    Without enlarging, cropped presets look the same once the picture is too short to tell them apart.
+    Only the one whose shape is closest to that picture is kept.
+    """
+    if source_size is None:
+        return list(VERTICAL_FORMATS)
+    by_size = {
+        (min(source_size[0], width), min(source_size[1], height)): fmt
+        for fmt, (width, height) in CROPPED_PRESET_SIZES.items()
+    }
+    return [fmt for fmt in VERTICAL_FORMATS if fmt not in CROPPED_PRESET_SIZES or fmt in by_size.values()]
+
+
+def parse_crop(crop: str) -> tuple[int, int, int, int]:
+    """Split 'crop=1920:802:0:140' into (width, height, left, top)."""
+    width, height, left, top = (int(v) for v in crop.removeprefix("crop=").split(":"))
+    return width, height, left, top
+
+
 def build_vertical_filter(output_format: str, pre_crop: str | None = None) -> str:
     """Return an FFmpeg filtergraph that formats video into a 1080x1920 vertical canvas."""
     prefix = f"{pre_crop}," if pre_crop else ""
-    if output_format == "9x16-crop":
-        return f"{prefix}{FULL_CROP_FILTER}"
-    if output_format not in BLUR_FOREGROUND_FILTERS:
-        raise ValueError(f"Unsupported vertical output format: {output_format!r}")
     return (
         f"{prefix}split=2[bg][fg];"
         f"[bg]{BLUR_BACKGROUND_FILTER}[bgb];"
-        f"[fg]{BLUR_FOREGROUND_FILTERS[output_format]}[fgc];"
+        f"[fg]{foreground_filter(output_format)}[fgc];"
         f"[bgb][fgc]{BLUR_OVERLAY_FILTER}"
     )
 
 
-def build_all_vertical_filter(pre_crop: str | None = None) -> str:
-    """Return one filtergraph that renders every VERTICAL_FORMATS preset as [v0], [v1], ...
+def build_all_vertical_filter(formats: list[str], pre_crop: str | None = None) -> str:
+    """Return one filtergraph that renders every given preset as [v0], [v1], ...
 
     The source is decoded once and the blurred background is rendered once, then shared.
     """
-    blur_ids = [i for i, fmt in enumerate(VERTICAL_FORMATS) if fmt in BLUR_FOREGROUND_FILTERS]
-    source_pads = "".join(f"[s{i}]" for i in range(len(VERTICAL_FORMATS)))
-    background_pads = "".join(f"[bg{i}]" for i in blur_ids)
+    ids = range(len(formats))
     graphs = [
-        f"[0:v:0]{f'{pre_crop},' if pre_crop else ''}split={len(VERTICAL_FORMATS) + 1}{source_pads}[bg]",
-        f"[bg]{BLUR_BACKGROUND_FILTER},split={len(blur_ids)}{background_pads}",
+        f"[0:v:0]{f'{pre_crop},' if pre_crop else ''}split={len(formats) + 1}{''.join(f'[s{i}]' for i in ids)}[bg]",
+        f"[bg]{BLUR_BACKGROUND_FILTER},split={len(formats)}{''.join(f'[bg{i}]' for i in ids)}",
     ]
-    for i, fmt in enumerate(VERTICAL_FORMATS):
-        if fmt in BLUR_FOREGROUND_FILTERS:
-            graphs.append(f"[s{i}]{BLUR_FOREGROUND_FILTERS[fmt]}[fg{i}]")
-            graphs.append(f"[bg{i}][fg{i}]{BLUR_OVERLAY_FILTER}[v{i}]")
-        else:
-            graphs.append(f"[s{i}]{FULL_CROP_FILTER}[v{i}]")
+    for i, fmt in enumerate(formats):
+        graphs.append(f"[s{i}]{foreground_filter(fmt)}[fg{i}]")
+        graphs.append(f"[bg{i}][fg{i}]{BLUR_OVERLAY_FILTER}[v{i}]")
     return ";".join(graphs)
 
 
@@ -801,11 +817,11 @@ def export_all_presets(
     input_video: Path,
     start_ts: str,
     clip_duration: str,
-    out_paths: list[Path],
+    outputs: dict[str, Path],
     pre_crop: str | None,
     encoder: str,
 ) -> bool:
-    """Export every vertical preset from one decode. Returns False if FFmpeg fails.
+    """Export several vertical presets (format -> file) from one decode. Returns False if FFmpeg fails.
 
     This opens one encoder session per preset at the same time, so callers must be ready to
     fall back to separate exports on GPUs/drivers that allow fewer concurrent sessions.
@@ -814,9 +830,9 @@ def export_all_presets(
         "ffmpeg", "-y", "-hide_banner",
         "-ss", start_ts,
         "-i", str(input_video),
-        "-filter_complex", build_all_vertical_filter(pre_crop=pre_crop),
+        "-filter_complex", build_all_vertical_filter(list(outputs), pre_crop=pre_crop),
     ]
-    for i, out_path in enumerate(out_paths):
+    for i, out_path in enumerate(outputs.values()):
         cmd += [
             "-map", f"[v{i}]",
             "-map", "0:a?",
@@ -1416,20 +1432,26 @@ def finish_thumbnail(folder: Path, candidate: dict[str, Any], focus: float, outp
     """Save a chosen candidate from its source video: bars removed, cropped around the subject, lightly graded."""
     source = Path(candidate["source"])
     if candidate["bars_crop"]:
-        width, height, left, top = (int(v) for v in candidate["bars_crop"].removeprefix("crop=").split(":"))
+        width, height, left, top = parse_crop(candidate["bars_crop"])
     else:
         dims = get_video_dimensions(source)
         if dims is None:
             raise UsageError(f"Cannot read {source}. Has it moved?")
         (width, height), left, top = dims, 0, 0
 
-    aspect = THUMBNAIL_ASPECTS[output_format] or width / height
+    if output_format == "original":
+        aspect = 16 / 9
+    elif output_format in CROPPED_PRESET_SIZES:
+        max_width, max_height = CROPPED_PRESET_SIZES[output_format]
+        aspect = min(width, max_width) / min(height, max_height)
+    else:
+        aspect = width / height
     crop_w = min(width, round(height * aspect)) // 2 * 2
     crop_h = min(height, round(width / aspect)) // 2 * 2
     crop_x = round(min(max(focus * width - crop_w / 2, 0), width - crop_w))
     crop = f"crop={crop_w}:{crop_h}:{left + crop_x}:{top + (height - crop_h) // 2}"
     if output_format == "original":
-        layout = f"{crop},scale=1920:1080:flags=lanczos,setsar=1"
+        layout = f"{crop},scale='min(1920,iw)':-2:flags=lanczos,setsar=1"
     else:
         layout = build_vertical_filter(output_format, crop)
     # Lift dark frames only. Bright ones would wash out.
@@ -1593,9 +1615,10 @@ def cut_segments(
     export_dir.mkdir(parents=True, exist_ok=True)
 
     bars = BlackBars(input_video) if use_crop_bars and segments else None
+    source_size = get_video_dimensions(input_video) if all_vertical else None
 
     if all_vertical:
-        mode_label = "all 4 vertical presets" + (" + auto bar crop" if use_crop_bars else "")
+        mode_label = "all vertical presets" + (" + auto bar crop" if use_crop_bars else "")
     elif is_vertical:
         mode_label = f"vertical {output_format} re-encode" + (" + auto bar crop" if use_crop_bars else "")
     elif accurate:
@@ -1619,9 +1642,19 @@ def cut_segments(
                 else:
                     print(f"[Stage 4/4] No black bars detected for clip {idx:02d}; keeping full frame.", file=sys.stderr)
 
-            outputs = {fmt: _output_path(idx, seg, fmt) for fmt in target_formats}
+            formats = target_formats
+            if all_vertical:
+                formats = distinct_presets(parse_crop(pre_crop)[:2] if pre_crop else source_size)
+                skipped = [fmt for fmt in target_formats if fmt not in formats]
+                if skipped:
+                    print(
+                        f"[Stage 4/4] Skipping {', '.join(skipped)} for clip {idx:02d}: without enlarging, "
+                        "they would look the same as the others.",
+                        file=sys.stderr,
+                    )
+            outputs = {fmt: _output_path(idx, seg, fmt) for fmt in formats}
             exported_together = all_vertical and export_all_presets(
-                input_video, start_ts, clip_duration, list(outputs.values()), pre_crop, encoder
+                input_video, start_ts, clip_duration, outputs, pre_crop, encoder
             )
             if all_vertical and not exported_together:
                 print(
@@ -1828,7 +1861,7 @@ def export_auto_clips(
     max_clip_len = _setting(args.max_clip_len, "max_clip_len_seconds", DEFAULT_AI_MAX_CLIP_LEN)
     crop_bars = _setting(args.crop_bars, "crop_bars", False)
     sequential = _setting(args.sequential, "sequential", False)
-    # Rule is vertical-only (all 4 presets, no 16:9 highlight cuts) unless a single --format is requested.
+    # Rule is vertical-only (every distinct preset, no 16:9 highlight cuts) unless a single --format is requested.
     cli_format = "all-vertical" if args.all_vertical else args.output_format
     output_format = _setting(cli_format, "output_format", "all-vertical")
     if output_format not in ("all-vertical", *OUTPUT_FORMATS):
@@ -2077,13 +2110,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Single aspect-ratio preset: original, 9x16-crop, 9x16-blur, 9x16-4x5-blur, 9x16-1x1-blur. "
-            "Defaults to 'original' for --clips/--merge, and to all 4 vertical presets (no 16:9 kept) in AI auto mode."
+            "Defaults to 'original' for --clips/--merge, and to every distinct vertical preset (no 16:9 kept) in AI auto mode. Never enlarges the picture."
         ),
     )
     parser.add_argument(
         "--all-vertical",
         action="store_true",
-        help="Export all 4 vertical 1080x1920 presets into vertical/ (no 16:9 highlight files kept).",
+        help="Export every vertical 1080x1920 preset that looks different for this recording (up to 4) into vertical/ (no 16:9 highlight files kept).",
     )
     parser.add_argument(
         "--crop-bars",
