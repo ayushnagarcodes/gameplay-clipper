@@ -172,7 +172,7 @@ Optional, and never run unless you ask. After exporting clips, pass the report f
 .\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\path\to\output\07 - Boss Fight\clips_report_auto.json"
 ```
 
-It scans the raw recording on your computer and shortlists 12 frames per clip in `thumbnails/candidates/`. Who chooses depends on how you run it:
+It scans the raw recording locally (at `2 fps` across 12 equal time buckets, penalising motion blur, blown-out flashes, floating rune/HUD clutter, and empty sky/fog) and shortlists 12 frames per clip in `thumbnails/candidates/`. Pass `--thumb-style` (`balanced` default, `cinematic` for still portraits/standoffs/vistas, or `action` for combat clashes) to tune the ranking. Who chooses depends on how you run it:
 
 | You are using | Who reviews the frames | How |
 | --- | --- | --- |

@@ -136,6 +136,8 @@ Only when the user asked for thumbnails. The CLI scans the raw recording and sho
 .\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\output\...\07 - Researched Title\clips_report_auto.json" --agent-review
 ```
 
+Candidate ranking scans at `2 fps` across equal time buckets, penalising motion blur, white rune/flash overlays, and empty fog/sky. Add `--thumb-style cinematic` to favour still portraits, standoffs, and vistas, or `--thumb-style action` for dynamic combat clashes (default: `balanced`).
+
 For a merged video, pass the merged file instead: `--find-thumbnails "...\horizontal\01.mp4"`. The whole range is decoded, so expect a long clip to take a while.
 
 **2. Look at the contact sheet**, `thumbnails/candidates/<clip>-sheet1.jpg`. Frames run left to right, then down, in ID order: the sixth tile of `v02` is `v02-06`. Note 3-5 finalists.
