@@ -481,15 +481,15 @@ class ThumbnailTests(ClipperTestCase):
         self.assertEqual((previous.read_text(), self.saved()), ("SOURCE", ["01.jpg"]))
 
 
-def scan_frame(edges: list[int], level: int = 80, motion: int = 0) -> bytes:
-    """One scanned frame: 64x36 grids of edge strength, flat colour, and motion."""
-    n = clipper.THUMBNAIL_GRID[0] * clipper.THUMBNAIL_GRID[1]
-    padded = (edges * ((n // len(edges)) + 1))[:n]
-    return (
-        b"".join(bytes([edge] * 3) for edge in padded)
-        + bytes([level] * n * 3)
-        + bytes([motion] * n * 3)
-    )
+def scan_frame(edges: int | dict[int, int], level: int | dict[int, int] = 80, motion: int = 5, rest: int = 4) -> bytes:
+    """One scanned frame: grids of edge strength, gray level, and motion. A dict sets single cells."""
+    cells = clipper.THUMBNAIL_GRID[0] * clipper.THUMBNAIL_GRID[1]
+    grid = [rest] * cells if isinstance(edges, dict) else [edges] * cells
+    levels = [40] * cells if isinstance(level, dict) else [level] * cells
+    for values, changes in ((grid, edges), (levels, level)):
+        for cell, value in changes.items() if isinstance(changes, dict) else ():
+            values[cell] = value
+    return b"".join(bytes([v] * 3) for v in (*grid, *levels)) + bytes([motion] * cells * 3)
 
 
 class FindThumbnailTests(ClipperTestCase):
@@ -499,8 +499,8 @@ class FindThumbnailTests(ClipperTestCase):
         self.report = self.out / "clips_report_auto.json"
         self.write_report()
         self.key = self.patch("os.getenv", return_value="test-key")
-        # 40 seconds at 2 fps (80 frames), with detail rising and falling.
-        self.scan = b"".join(scan_frame([20 + i % 60], level=60 + i % 40, motion=5 + i % 15) for i in range(80))
+        # The clip's 40 seconds, with detail rising and falling.
+        self.scan = b"".join(scan_frame(20 + i % 60, level=60 + i % 40, motion=5 + i % 15) for i in range(120))
 
     def write_report(self, **changes):
         clip = {"start_sec": 60.0, "end_sec": 100.0, "output_file": "C:\\out\\vertical\\02_9x16-crop.mp4\nC:\\out\\x.mp4"}
@@ -566,38 +566,54 @@ class FindThumbnailTests(ClipperTestCase):
         code, _, err, _ = self.find(gemini=FakeGemini(responses=[httpx.ReadTimeout("slow")] * 2))
         self.assertEqual((code, "choose with --pick" in err), (1, True))
 
-    def test_sparks_alone_do_not_win(self):
-        n = clipper.THUMBNAIL_GRID[0] * clipper.THUMBNAIL_GRID[1]
-        sparks = scan_frame([255 if i in (30, 31, 32) else 4 for i in range(n)], level=24, motion=40)
-        clean = scan_frame([25] * n, level=35, motion=2)
-        target = clipper.ThumbnailTarget("h01", self.video, 10.0, 12.0, self.out, "original")
-        scan = sparks * 2 + clean + sparks
-        with mock.patch("clipper.subprocess.run", FakeFFmpeg(scan=scan)):
-            ranked = clipper.rank_thumbnail_frames(target, None)
-            self.assertEqual(ranked[0], (11.0, 35.0))
+    def rank(self, *frames, start=10.0, end=11.0, style="balanced"):
+        target = clipper.ThumbnailTarget("h01", self.video, start, end, self.out, "original")
+        ffmpeg = FakeFFmpeg(scan=b"".join(frames))
+        with mock.patch("clipper.subprocess.run", ffmpeg):
+            ranked = clipper.rank_thumbnail_frames(target, None, style)
+        return [round((time - start) * clipper.THUMBNAIL_SCAN_FPS) for time, _ in ranked], ffmpeg.commands[-1]
 
-    def test_score_penalises_rune_clutter_and_keeps_moody_portraits(self):
-        features = [
-            # Clean moody portrait (low brightness, very still, good detail)
-            {"sharp": 1.6, "high_edge_frac": 0.05, "outer_high_frac": 0.0, "bright": 10.5, "white_frac": 0.0, "sat": 12.0, "motion": 3.0},
-            # Rune-cluttered bright motion frame (like Focus overlay)
-            {"sharp": 2.4, "high_edge_frac": 0.65, "outer_high_frac": 0.45, "bright": 105.0, "white_frac": 0.25, "sat": 10.0, "motion": 35.0},
-            # True pitch-black fade
-            {"sharp": 0.5, "high_edge_frac": 0.0, "outer_high_frac": 0.0, "bright": 1.0, "white_frac": 0.0, "sat": 0.0, "motion": 0.0},
-        ]
-        balanced = clipper.score_thumbnail_features(features, style="balanced")
-        cinematic = clipper.score_thumbnail_features(features, style="cinematic")
-        self.assertGreater(balanced[0], balanced[1])
-        self.assertGreater(cinematic[0], cinematic[1])
-        self.assertEqual(balanced[2], -999.0)
+    def test_the_better_frame_wins(self):
+        middle = range(1000, 1120)  # Enough cells to look like detail, not a few sparks.
+        runes = dict.fromkeys(range(120), 90)
+        detailed = scan_frame(45, motion=3)
+        for name, bad, good in (
+            ("sparks on a flat picture", scan_frame({c: 255 for c in middle[:3]}), scan_frame(40)),
+            ("a smeared view of detailed scenery", scan_frame(15, motion=40), detailed),
+            ("runes over the picture", scan_frame(runes, dict.fromkeys(runes, 200), rest=45), scan_frame(40, level=40)),
+            ("too dark to read", scan_frame(41, level=9), scan_frame(40, level=45)),
+        ):
+            for style in clipper.THUMBNAIL_STYLES:
+                with self.subTest(name, style=style):
+                    order, _ = self.rank(bad, good, bad, bad, style=style)
+                    self.assertEqual(order[0], 1)
 
-    def test_buckets_spread_candidates_across_full_video(self):
-        # First 12 frames score highest, but bucketing must cover the whole 120-frame timeline.
+    def test_sharp_edges_at_the_sides_are_not_mistaken_for_runes(self):
+        target = clipper.ThumbnailTarget("h01", self.video, 0.0, 1.0, self.out, "original")
+        scenery = scan_frame(90, level=100)
+        runes = scan_frame(dict.fromkeys(range(120), 90), dict.fromkeys(range(120), 200))
+        with mock.patch("clipper.subprocess.run", FakeFFmpeg(scan=scenery + runes)):
+            found = [frame["overlay"] for frame in clipper.scan_thumbnail_frames(target, None)]
+        self.assertEqual((found[0], found[1] > 0.05), (0, True))
+
+    def test_a_one_second_search_still_fills_two_rounds(self):
+        order, cmd = self.rank(*(scan_frame(20 + i) for i in range(30)))
+        self.assertEqual((len(order), len(set(order))), (30, 30))
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        self.assertTrue(graph.startswith("fps=30:") and "framestep=1," in graph, graph)
+
+    def test_long_ranges_are_sampled_thinly_with_the_right_times(self):
+        order, cmd = self.rank(*(scan_frame(20 + i % 7) for i in range(36)), end=610.0)
+        self.assertIn("framestep=20,", cmd[cmd.index("-filter_complex") + 1])
+        self.assertEqual(sorted(order), [i * 20 for i in range(36)])
+
+    def test_every_part_of_the_range_is_covered_and_black_frames_are_not(self):
         scores = [10.0 if i < 12 else 1.0 for i in range(120)]
-        chosen = clipper.select_bucketed_candidates(scores, batch_size=12, rounds=1)
-        self.assertEqual(len(chosen), 12)
-        buckets_hit = {i // 10 for i in chosen}
-        self.assertEqual(buckets_hit, set(range(12)))
+        chosen = clipper.spread_thumbnail_frames(scores)
+        self.assertEqual((len(chosen), {i // 10 for i in chosen[:12]}), (36, set(range(12))))
+        chosen = clipper.spread_thumbnail_frames(scores[:60] + [None] * 60)
+        self.assertEqual((len(chosen), max(chosen) < 60), (36, True))
+        self.assertEqual(clipper.spread_thumbnail_frames([None] * 50), [])
 
     def test_thumb_style_requires_find_thumbnails(self):
         err = io.StringIO()

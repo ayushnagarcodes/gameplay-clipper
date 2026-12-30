@@ -136,7 +136,7 @@ Only when the user asked for thumbnails. The CLI scans the raw recording and sho
 .\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\output\...\07 - Researched Title\clips_report_auto.json" --agent-review
 ```
 
-Candidate ranking scans at `2 fps` across equal time buckets, penalising motion blur, white rune/flash overlays, and empty fog/sky. Add `--thumb-style cinematic` to favour still portraits, standoffs, and vistas, or `--thumb-style action` for dynamic combat clashes (default: `balanced`).
+The 12 come from all parts of the clip, and blurry, very dark, blown-out, and symbol-covered frames rank lower. Add `--thumb-style cinematic` to prefer still frames, or `--thumb-style action` to allow more movement (default: `balanced`).
 
 For a merged video, pass the merged file instead: `--find-thumbnails "...\horizontal\01.mp4"`. The whole range is decoded, so expect a long clip to take a while.
 
@@ -152,7 +152,7 @@ For a merged video, pass the merged file instead: `--find-thumbnails "...\horizo
 **4. If none pass, loop:**
 
 - For a great moment with a bad frame, search around it: `--find-thumbnails "<recording>@07:46.5-07:47.5" --agent-review --out-folder "<video folder>"`. These IDs start with `t`, such as `t07m46s-05`.
-- For new moments, run step 1 again with `--round 2`, then `--round 3`.
+- For new moments, run step 1 again with `--round 2`, then `--round 3`. Keep the same `--thumb-style`, or frames can repeat.
 - After round 3, tell the user the clip has no good thumbnail. Quiet clips often don't. Offer a frame from a neighbouring clip of the same scene.
 
 **5. Finish the best, up to 3 per clip.** The number after `@` is where the action is, from `0` (left edge) to `1` (right edge); the default is `0.5`.

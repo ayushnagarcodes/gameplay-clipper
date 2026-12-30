@@ -56,14 +56,20 @@ DEFAULT_AI_MERGE_GAP = 3.0
 DEFAULT_AI_MAX_CLIP_LEN = 60.0
 DEFAULT_AI_TIMEOUT = 300.0
 
-THUMBNAIL_SCAN_FPS = 2
+THUMBNAIL_SCAN_FPS = 30
+THUMBNAIL_MAX_SAMPLES = 900  # Longer ranges are sampled more thinly, so memory and time stay bounded.
 THUMBNAIL_GRID = (64, 36)
 THUMBNAIL_BATCH = 12  # Candidates per clip and round.
 THUMBNAIL_ROUNDS = 3
 THUMBNAIL_KEEP = 3
 THUMBNAIL_MIN_SCORE = 7
 THUMBNAIL_VERTICAL_FORMAT = "9x16-1x1-blur"
-THUMBNAIL_STYLES = ("balanced", "cinematic", "action")
+# How much motion, detail, and colour count towards a frame's score.
+THUMBNAIL_STYLES = {
+    "balanced": (-0.7, 0.95, 0.35),
+    "cinematic": (-1.2, 0.75, 0.4),
+    "action": (-0.25, 1.05, 0.45),
+}
 
 RETRYABLE_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_TIMEOUT_ATTEMPTS = 2
@@ -88,11 +94,11 @@ THUMBNAIL_PROMPT_TEMPLATE = """You are choosing the thumbnail for a gameplay cli
 
 Reject a frame if any of these is true:
 - The main character, face, or weapon is blurred, smeared, or shows compression glitches. Sharp sparks or symbols do not make up for a blurred subject.
-- Floating UI/Focus runes, heavy particle clutter, hair, or an effect covers the face or main action.
-- Nothing is happening: walking, empty sky/fog, or a pitch-black frame.
+- Floating symbols, on-screen text, particles, hair, an object, or an effect covers the face or the main action.
+- Nothing is happening: walking, an empty view, or a back view with no action.
 - It is too dark to read at phone size.
 
-Prefer crisp, still, readable frames—dramatic faces, standoffs, clean silhouettes, or iconic vistas—over frantic mid-swing motion blur.
+Prefer crisp, readable frames, such as faces, standoffs, and clean silhouettes, over mid-swing motion blur.
 A good frame has a clear subject, a readable action or emotion, and makes sense without the video.
 Return only the frames you would really publish, best first, at most 3. Return an empty list if none are good enough. Do not lower the bar to fill the list.
 Score 1-10, where 7 means good enough to publish. focus_x is the horizontal centre of the action, from 0 (left edge) to 1 (right edge).
@@ -1306,200 +1312,138 @@ def parse_thumbnail_targets(
     return targets
 
 
-def score_thumbnail_features(features: list[dict[str, float]], style: str = "balanced") -> list[float]:
-    """Score per-frame thumbnail metrics according to the chosen style.
+def scan_thumbnail_frames(target: ThumbnailTarget, bars_crop: str | None) -> list[dict[str, float]]:
+    """Measure frames spread evenly across the range, using FFmpeg only so no image library is needed.
 
-    Penalises pitch-black fades, blown-out flashes, floating rune/HUD edge clutter,
-    empty low-detail sky/fog, and (in balanced/cinematic modes) motion blur.
+    Each frame becomes three stacked grids: edge strength, colour, and how much the picture just moved.
     """
-    if not features:
-        return []
+    cols, rows = THUMBNAIL_GRID
+    span = target.end_sec - target.start_sec
+    step = max(1, math.ceil(span * THUMBNAIL_SCAN_FPS / THUMBNAIL_MAX_SAMPLES))
+    small = f"scale={cols}:{rows}:flags=area"
+    graph = (
+        f"{f'{bars_crop},' if bars_crop else ''}fps={THUMBNAIL_SCAN_FPS}:start_time=0:round=up,scale=640:-2,"
+        # Without this format, [edges] asking for gray would make every branch gray.
+        "format=rgb24,split[picture][moving];"
+        f"[picture]framestep={step},split[a][b];"
+        f"[a]format=gray,convolution=0m='0 -1 0 -1 4 -1 0 -1 0':0rdiv=2,{small},format=rgb24[edges];"
+        f"[b]{small},format=rgb24[colour];"
+        # Motion compares neighbouring frames, before thinning, so it reflects blur and not a change of scene.
+        # Keeping the larger of the last two differences stops a repeated frame from looking still.
+        f"[moving]format=gray,{small},tpad=start=2:start_mode=clone,tblend=all_mode=difference,"
+        f"tblend=all_mode=lighten,setpts=PTS-2/{THUMBNAIL_SCAN_FPS}/TB,framestep={step},format=rgb24[motion];"
+        "[edges][colour][motion]vstack=inputs=3"
+    )
+    cmd = [
+        "ffmpeg", "-v", "error",
+        "-ss", format_ffmpeg_timestamp(target.start_sec),
+        "-t", f"{span:.3f}",
+        "-i", str(target.source),
+        "-filter_complex", graph,
+        "-an", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
+    res = subprocess.run(cmd, capture_output=True)
+    cells = cols * rows
+    frame_bytes = cells * 3 * 3
+    count = len(res.stdout) // frame_bytes
+    if res.returncode != 0 or not count:
+        raise RuntimeError(f"FFmpeg could not scan {target.source.name}:\n{res.stderr.decode(errors='replace').strip()}")
+
+    # The subject is rarely at the sides or the very top.
+    centre = [r * cols + c for r in range(rows // 6, rows - rows // 12) for c in range(cols // 8, cols - cols // 8)]
+    frames = []
+    for i in range(count):
+        frame = res.stdout[i * frame_bytes : (i + 1) * frame_bytes]
+        edges = frame[0 : cells * 3 : 3]
+        red, green, blue = (frame[cells * 3 + channel : cells * 6 : 3] for channel in range(3))
+        luma = [0.299 * r + 0.587 * g + 0.114 * b for r, g, b in zip(red, green, blue)]
+        colour = [max(rgb) - min(rgb) for rgb in zip(red, green, blue)]
+        typical = sorted(luma)[cells // 2]
+        # Skip the strongest edges, which are usually sparks and symbols, and score the detail around them.
+        detail = sorted((edges[cell] for cell in centre), reverse=True)[len(centre) // 6 : len(centre) // 2]
+        frames.append({
+            "time": target.start_sec + i * step / THUMBNAIL_SCAN_FPS,
+            "sharp": math.log1p(sum(detail) / len(detail)),
+            "bright": sum(luma) / cells,
+            "colour": sum(colour) / cells,
+            "motion": sum(frame[cells * 6 :: 3]) / cells,
+            # Blown-out white. Fire is as bright, but coloured.
+            "white": sum(1 for v, c in zip(luma, colour) if v > 205 and c < 45) / cells,
+            # Colourless, hard-edged, and far brighter than the scene: runes, text, and HUD, but not rocks or grass.
+            "overlay": sum(1 for e, v, c in zip(edges, luma, colour) if e > 40 and c < 45 and v > typical + 50) / cells,
+        })
+    if count > 1:
+        frames[0]["motion"] = frames[1]["motion"]
+    return frames
+
+
+def score_thumbnail_frames(frames: list[dict[str, float]], style: str = "balanced") -> list[float | None]:
+    """Score frames against each other, higher is better. None means too black or too white to use."""
 
     def _standardise(values: list[float]) -> list[float]:
         mean = sum(values) / len(values)
         spread = math.sqrt(sum((v - mean) ** 2 for v in values) / len(values)) or 1.0
         return [(v - mean) / spread for v in values]
 
-    sharp_z = _standardise([f["sharp"] for f in features])
-    mot_z = _standardise([math.log1p(f["motion"]) for f in features])
-    clutter_z = _standardise([f["outer_high_frac"] * 2.0 + f["high_edge_frac"] for f in features])
-    white_z = _standardise([f["white_frac"] for f in features])
-    sat_z = _standardise([f["sat"] for f in features])
-
-    weights = {
-        "cinematic": (-1.2, 0.75, 0.4, -0.9, -0.7),
-        "balanced": (-0.7, 0.95, 0.35, -0.85, -0.65),
-        "action": (0.35, 1.05, 0.45, -0.65, -0.55),
-    }
-    if style not in weights:
-        raise ValueError(f"Unsupported thumbnail style: {style!r}")
-    w_mot, w_sharp, w_sat, w_clutter, w_white = weights[style]
-
-    scores: list[float] = []
-    for i, f in enumerate(features):
-        if f["bright"] < 4.0 or f["bright"] > 220.0:
-            scores.append(-999.0)
+    motion_weight, sharp_weight, colour_weight = THUMBNAIL_STYLES[style]
+    relative = zip(
+        _standardise([math.log1p(f["motion"]) for f in frames]),
+        _standardise([f["sharp"] for f in frames]),
+        _standardise([f["colour"] for f in frames]),
+    )
+    scores: list[float | None] = []
+    for f, (motion, sharp, colour) in zip(frames, relative):
+        if not 4 <= f["bright"] <= 220:
+            scores.append(None)
             continue
-        exposure_pen = 0.0
-        if f["bright"] < 7.0:
-            exposure_pen -= (7.0 - f["bright"]) * 0.4
-        elif f["bright"] > 155.0:
-            exposure_pen -= (f["bright"] - 155.0) * 0.08
-        # Suppress empty fog/sky frames that happen to be still and saturated.
-        empty_pen = -1.6 * max(0.0, 0.9 - f["sharp"])
-        # Strongly suppress glowing white rune/HUD/flash washouts.
-        overlay_pen = (
-            -3.0 * max(0.0, f["white_frac"] - 0.04) * 10.0
-            - 2.5 * max(0.0, f["outer_high_frac"] - 0.12) * 5.0
-        )
         scores.append(
-            w_mot * mot_z[i]
-            + w_sharp * sharp_z[i]
-            + w_sat * sat_z[i]
-            + w_clutter * clutter_z[i]
-            + w_white * white_z[i]
-            + exposure_pen
-            + empty_pen
-            + overlay_pen
+            motion_weight * motion + sharp_weight * sharp + colour_weight * colour
+            - 0.12 * max(0.0, 30 - f["bright"])  # Hard to read at phone size.
+            - 0.08 * max(0.0, f["bright"] - 155)
+            - 1.6 * max(0.0, 0.9 - f["sharp"])  # Empty sky or fog.
+            - 30 * max(0.0, f["white"] - 0.04)
+            - 150 * max(0.0, f["overlay"] - 0.015)
         )
     return scores
 
 
-def select_bucketed_candidates(
-    scores: list[float],
-    batch_size: int = THUMBNAIL_BATCH,
-    rounds: int = THUMBNAIL_ROUNDS,
-) -> list[int]:
-    """Select indices spread across equal time buckets so long videos cover every act."""
+def spread_thumbnail_frames(scores: list[float | None]) -> list[int]:
+    """Pick frame numbers for every round. Each round takes the best of each twelfth of the range, best first."""
     count = len(scores)
-    if count == 0:
-        return []
-    target_total = min(count, batch_size * rounds)
-    num_buckets = min(batch_size, count)
-    bucket_size = count / num_buckets
-    bucket_orders = [
+    parts = [
         sorted(
-            range(int(b * bucket_size), int((b + 1) * bucket_size) if b < num_buckets - 1 else count),
-            key=lambda idx: -scores[idx],
+            (i for i in range(count * n // THUMBNAIL_BATCH, count * (n + 1) // THUMBNAIL_BATCH) if scores[i] is not None),
+            key=lambda i: -scores[i],
         )
-        for b in range(num_buckets)
+        for n in range(THUMBNAIL_BATCH)
     ]
+    wanted = THUMBNAIL_BATCH * THUMBNAIL_ROUNDS
+    gap = count / (THUMBNAIL_BATCH * 4)
     chosen: list[int] = []
-    chosen_set: set[int] = set()
-    # Take the best frame from each bucket per round, keeping a small gap when possible.
-    min_gap = max(1, count // (batch_size * 4)) if count >= batch_size * 4 else 1
-    for pass_no in range(max(len(order) for order in bucket_orders)):
-        if len(chosen) >= target_total:
+    # Later passes may sit closer together, so short ranges do not run out of frames.
+    for turn in range(1, count + 1):
+        picks: list[int] = []
+        for part in parts:
+            apart = max(1.0, gap / turn)
+            pick = next((i for i in part if all(abs(i - other) >= apart for other in chosen + picks)), None)
+            if pick is not None:
+                picks.append(pick)
+        chosen += sorted(picks, key=lambda i: -scores[i])
+        if len(chosen) >= wanted or (not picks and gap / turn <= 1):
             break
-        round_picks: list[int] = []
-        for order in bucket_orders:
-            if len(chosen) + len(round_picks) >= target_total:
-                break
-            gap = max(1, min_gap // (pass_no + 1))
-            for idx in order:
-                if idx in chosen_set:
-                    continue
-                if all(abs(idx - other) >= gap for other in chosen) and all(
-                    abs(idx - other) >= gap for other in round_picks
-                ):
-                    round_picks.append(idx)
-                    chosen_set.add(idx)
-                    break
-        round_picks.sort(key=lambda idx: -scores[idx])
-        chosen.extend(round_picks)
-    return chosen
+    return chosen[:wanted]
 
 
 def rank_thumbnail_frames(
-    target: ThumbnailTarget,
-    bars_crop: str | None,
-    style: str = "balanced",
+    target: ThumbnailTarget, bars_crop: str | None, style: str = "balanced"
 ) -> list[tuple[float, float]]:
-    """Return (time, brightness) of promising frames spread across the range.
+    """Return (time, brightness) of promising frames, spread across the range, a round of 12 at a time.
 
-    FFmpeg shrinks each frame to 3 stacked grids (edges, colour, frame-to-frame motion),
-    keeping colour intact via format=rgb24 before split so saturation and white-overlay
-    detection work accurately. Pure FFmpeg, no extra image dependencies.
+    The score only makes a shortlist: it cannot tell a face from a wall, so someone has to look.
     """
-    cols, rows = THUMBNAIL_GRID
-    small = f"scale={cols}:{rows}:flags=area,format=rgb24"
-    # format=rgb24 MUST precede split so [a]'s format=gray does not turn [b] grayscale.
-    graph = (
-        f"{f'{bars_crop},' if bars_crop else ''}fps={THUMBNAIL_SCAN_FPS}:start_time=0:round=up,"
-        "scale=640:-2,format=rgb24,split=3[a][b][c];"
-        f"[a]format=gray,convolution=0m='0 -1 0 -1 4 -1 0 -1 0':0rdiv=2,{small}[edges];"
-        f"[b]{small}[colour];"
-        f"[c]format=gray,scale={cols}:{rows}:flags=area,tblend=all_mode=difference,format=rgb24[motion];"
-        "[edges][colour][motion]vstack=inputs=3,format=rgb24"
-    )
-    cmd = [
-        "ffmpeg", "-v", "error",
-        "-ss", format_ffmpeg_timestamp(target.start_sec),
-        "-t", f"{target.end_sec - target.start_sec:.3f}",
-        "-i", str(target.source),
-        "-filter_complex", graph,
-        "-an", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
-    ]
-    res = subprocess.run(cmd, capture_output=True)
-    grid_bytes = cols * rows * 3
-    frame_bytes = grid_bytes * 3
-    count = len(res.stdout) // frame_bytes
-    if res.returncode != 0 or not count:
-        raise RuntimeError(f"FFmpeg could not scan {target.source.name}:\n{res.stderr.decode(errors='replace').strip()}")
-
-    centre_idx = [
-        (r * cols + c) * 3
-        for r in range(rows // 6, rows - rows // 12)
-        for c in range(cols // 8, cols - cols // 8)
-    ]
-    outer_idx = [
-        (r * cols + c) * 3
-        for r in range(rows)
-        for c in range(cols)
-        if r < rows // 6 or c < cols // 8 or c >= cols - cols // 8
-    ]
-    n_pix = cols * rows
-    features: list[dict[str, float]] = []
-    for i in range(count):
-        base = i * frame_bytes
-        edges = res.stdout[base : base + grid_bytes]
-        colour = res.stdout[base + grid_bytes : base + 2 * grid_bytes]
-        motion = res.stdout[base + 2 * grid_bytes : base + 3 * grid_bytes]
-
-        c_edges = sorted((edges[offset] for offset in centre_idx), reverse=True)
-        o_edges = [edges[offset] for offset in outer_idx]
-        lo, hi = max(1, len(c_edges) // 6), max(2, len(c_edges) // 2)
-        subj_sharp = math.log1p(sum(c_edges[lo:hi]) / (hi - lo))
-        high_edge_frac = sum(1 for v in c_edges if v > 40) / len(c_edges)
-        outer_high_frac = sum(1 for v in o_edges if v > 30) / max(1, len(o_edges))
-
-        luma_sum = 0.0
-        sat_sum = 0.0
-        white_cnt = 0
-        for p in range(0, grid_bytes, 3):
-            r, g, b = colour[p], colour[p + 1], colour[p + 2]
-            luma = 0.299 * r + 0.587 * g + 0.114 * b
-            luma_sum += luma
-            if luma > 205:
-                white_cnt += 1
-            sat_sum += max(r, g, b) - min(r, g, b)
-        mean_motion = sum(motion[p] for p in range(0, grid_bytes, 3)) / n_pix
-
-        features.append({
-            "sharp": subj_sharp,
-            "high_edge_frac": high_edge_frac,
-            "outer_high_frac": outer_high_frac,
-            "bright": luma_sum / n_pix,
-            "white_frac": white_cnt / n_pix,
-            "sat": sat_sum / n_pix,
-            "motion": mean_motion,
-        })
-    if len(features) > 1:
-        features[0]["motion"] = features[1]["motion"]
-
-    scores = score_thumbnail_features(features, style=style)
-    chosen = select_bucketed_candidates(scores)
-    return [(target.start_sec + i / THUMBNAIL_SCAN_FPS, features[i]["bright"]) for i in chosen]
+    frames = scan_thumbnail_frames(target, bars_crop)
+    chosen = spread_thumbnail_frames(score_thumbnail_frames(frames, style))
+    return [(frames[i]["time"], frames[i]["bright"]) for i in chosen]
 
 
 def save_candidates(
@@ -2189,13 +2133,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--thumb-style",
-        choices=THUMBNAIL_STYLES,
+        choices=tuple(THUMBNAIL_STYLES),
         default="balanced",
-        help=(
-            "With --find-thumbnails: frame scoring style — balanced (default: clean mix across the whole video, "
-            "avoids blur & rune/flash clutter), cinematic (prefers still portraits/standoffs/vistas), "
-            "or action (allows dynamic combat clashes)."
-        ),
+        help="With --find-thumbnails: cinematic prefers still frames, action allows more movement (default: balanced).",
     )
     parser.add_argument(
         "--pick",

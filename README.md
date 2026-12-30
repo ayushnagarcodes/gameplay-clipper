@@ -172,7 +172,7 @@ Optional, and never run unless you ask. After exporting clips, pass the report f
 .\.venv\Scripts\python.exe clipper.py --find-thumbnails "C:\path\to\output\07 - Boss Fight\clips_report_auto.json"
 ```
 
-It scans the raw recording locally (at `2 fps` across 12 equal time buckets, penalising motion blur, blown-out flashes, floating rune/HUD clutter, and empty sky/fog) and shortlists 12 frames per clip in `thumbnails/candidates/`. Pass `--thumb-style` (`balanced` default, `cinematic` for still portraits/standoffs/vistas, or `action` for combat clashes) to tune the ranking. Who chooses depends on how you run it:
+It scans the raw recording on your computer and shortlists 12 frames per clip, from all parts of the clip, in `thumbnails/candidates/`. Blurry, very dark, blown-out, and symbol-covered frames rank lower. Add `--thumb-style cinematic` to prefer still frames, or `--thumb-style action` to allow more movement. Who chooses depends on how you run it:
 
 | You are using | Who reviews the frames | How |
 | --- | --- | --- |
@@ -226,6 +226,7 @@ See [`AGENTS.md`](AGENTS.md) and the full skill bundle in [`.agents/skills/gamep
 | `--find-thumbnails` | `None` | Shortlist thumbnail frames for a `clips_report_*.json`, `FILE`, or `FILE@START-END`, then review them with Gemini if a key is set |
 | `--agent-review` | `False` | With `--find-thumbnails`: never call Gemini; stop after the shortlist so an agent or you can choose |
 | `--round` | `1` | With `--find-thumbnails`: which batch of 12 candidates to start from (`1`–`3`) |
+| `--thumb-style` | `balanced` | With `--find-thumbnails`: `cinematic` prefers still frames, `action` allows more movement |
 | `--pick` | `None` | With `--find-thumbnails`: finish the named candidates (`v02-08` or `v02-08@0.45`); `--format` changes the shape |
 | `--output-name` | `None` | Explicit output filename for `--merge` (a plain filename, not a path) |
 | `--pad` | `2` (AI) / `0` (manual) | Seconds of buffer added before start and after end |
